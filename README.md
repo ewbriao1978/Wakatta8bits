@@ -5,6 +5,8 @@ Desenvolvido por Prof. Dr. Eduardo Wenzel Brião.
 
 Um computador de 8 bits completo, simulado no navegador, para aprender como uma máquina funciona por dentro — da CPU ao jogo pronto.
 
+**Use online:** https://ewbriao1978.github.io/Wakatta8bits/ — página inicial · [IDE](https://ewbriao1978.github.io/Wakatta8bits/ide.html) · [Documentação](https://ewbriao1978.github.io/Wakatta8bits/docs.html)
+
 ## O que tem
 
 - **CPU de 8 bits** (A, X, Y, SP, PC, flags N V I Z C), 64 instruções, 14 modos de endereçamento, 189 opcodes, ciclos explicáveis.
@@ -22,6 +24,8 @@ Um computador de 8 bits completo, simulado no navegador, para aprender como uma 
 ## Como usar
 
 Não precisa instalar nada.
+
+O jeito mais simples é abrir o endereço online acima. Para usar sem internet, baixe o repositório:
 
 1. Abra **`index.html`** (página inicial) ou **`ide.html`** (laboratório) no navegador — funciona por duplo clique, sem servidor e sem internet.
 2. Escolha um modo e um exemplo e clique em **Compilar** (Ctrl+Enter) — isso só compila e carrega. Depois clique em **▶ Executar** (F5), em **⏭ Passo** (F10) ou em **⏯ Passo a passo** (F8); a cada passo, registradores e bytes de memória alterados ficam destacados.
