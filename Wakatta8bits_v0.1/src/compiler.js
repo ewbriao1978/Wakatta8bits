@@ -1,0 +1,20 @@
+// Compilador didático: subconjunto de C -> Wakatta Assembly.
+import {assemble} from './assembler.js';
+const TOK=/\s*(?:(\d+)|([A-Za-z_]\w*)|(==|!=|<=|>=|&&|\|\||[{}();,+\-*/%=<>])|("(?:[^"\\]|\\.)*"))/gy;
+function lex(s){let out=[],p=0;while(p<s.length){TOK.lastIndex=p;let m=TOK.exec(s);if(!m){if(/^\s*$/.test(s.slice(p)))break;throw Error(`C: caractere inesperado perto de "${s.slice(p,p+15)}"`);}p=TOK.lastIndex;out.push(m[1]!==undefined?{t:'num',v:m[1]}:m[2]!==undefined?{t:'id',v:m[2]}:m[3]!==undefined?{t:m[3],v:m[3]}:{t:'str',v:m[4]});}out.push({t:'eof'});return out;}
+export function compileC(source){
+ const ts=lex(source);let p=0,code=['; Gerado pelo compilador Wakatta C','        JMP main'];const vars=new Map();let next=0x3000,label=0;
+ const peek=()=>ts[p],take=()=>ts[p++],eat=t=>{if(peek().t!==t)throw Error(`Esperado "${t}", encontrado "${peek().v||peek().t}"`);return take();};
+ const variable=n=>{if(!vars.has(n))vars.set(n,next++);return vars.get(n);};
+ const emitExpr=()=>{let t=take();if(t.t==='num')code.push(`        LDA #${t.v}`);else if(t.t==='id')code.push(`        LDA $${variable(t.v).toString(16)}`);else if(t.t==='('){emitExpr();eat(')');}else throw Error(`Expressão não suportada: ${t.v}`);while(['+','-'].includes(peek().t)){let op=take().t;let rhs=take();if(rhs.t!=='num')throw Error('Nesta versão, o segundo operando aritmético deve ser literal numérico.');code.push(`        ${op==='+'?'ADD':'SUB'} #${rhs.v}`);} };
+ const block=()=>{eat('{');while(peek().t!=='}'&&peek().t!=='eof')stmt();eat('}');};
+ const stmt=()=>{
+  if(peek().t==='int'||peek().t==='char'){take();let n=eat('id').v;let a=variable(n);if(peek().t==='='){take();emitExpr();code.push(`        STA $${a.toString(16)}`);}eat(';');return;}
+  if(peek().t==='return'){take();if(peek().t!==';')emitExpr();eat(';');code.push('        HLT');return;}
+  if(peek().t==='if'){take();eat('(');emitExpr();let cmp=take();if(!['==','!=','<','>'].includes(cmp.t))throw Error('Condição suportada: ==, !=, <, >');let rhs=take();if(rhs.t!=='num')throw Error('Comparação exige literal numérico à direita.');code.push(`        CMP #${rhs.v}`);let lElse=`C_ELSE_${label}`,lEnd=`C_END_${label++}`;code.push(`        ${cmp.t==='=='?'JNZ':cmp.t==='!='?'JZ':cmp.t==='<'?'JC':'JZ'} ${lElse}`);block();if(peek().t==='else'){code.push(`        JMP ${lEnd}`,`${lElse}:`);take();block();code.push(`${lEnd}:`);}else code.push(`${lElse}:`);return;}
+  if(peek().t==='while'){take();eat('(');let lTop=`C_WHILE_${label}`,lEnd=`C_WEND_${label++}`;code.push(`${lTop}:`);emitExpr();let cmp=take();let rhs=take();if(rhs.t!=='num')throw Error('while exige comparação com literal.');code.push(`        CMP #${rhs.v}`,`        ${cmp.t==='<'?'JC':'JZ'} ${lEnd}`);block();code.push(`        JMP ${lTop}`,`${lEnd}:`);return;}
+  if(peek().t==='id'){let n=take().v;if(peek().t==='='){take();emitExpr();code.push(`        STA $${variable(n).toString(16)}`);eat(';');return;}if(peek().t==='('){take();let args=[];while(peek().t!==')'){let t=take();if(t.t==='num')args.push(Number(t.v));else throw Error('Argumentos de biblioteca devem ser literais nesta versão.');if(peek().t===',')take();else break;}eat(')');eat(';');const api={screen_clear:['$2001'],draw_pixel:['$2002','$2003','$2004'],draw_rect:['$2005','$2006','$2007','$2008','$2009'],beep:['$2020','$2021']};if(!api[n])throw Error(`Função C desconhecida: ${n}`);if(args.length!==api[n].length)throw Error(`${n}: quantidade de argumentos incorreta.`);args.forEach((v,i)=>code.push(`        LDA #${v}`,`        STA ${api[n][i]}`));return;}}
+  throw Error(`Comando C não suportado perto de "${peek().v||peek().t}"`);
+ };
+ eat('int');eat('id');eat('(');eat(')');block();code.push('        HLT');const asm=code.join('\n');return {assembly:asm,assembled:assemble(asm),variables:Object.fromEntries(vars)};
+}

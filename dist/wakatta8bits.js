@@ -1,0 +1,5432 @@
+/* Wakatta8bits — Laboratório de Arquitetura de Computadores e Desenvolvimento de Jogos
+ * Desenvolvido por Prof. Dr. Eduardo Wenzel Brião. Licença MIT (ver LICENSE).
+ * ARQUIVO GERADO por tools/build.mjs a partir de src/ — não edite à mão. */
+(function () {
+'use strict';
+
+// ===== src/core/isa.js =====
+// =============================================================================
+// Wakatta8bits — TABELA ÚNICA DA ISA (fonte da verdade, ADR-002)
+// Desenvolvido por Prof. Dr. Eduardo Wenzel Brião.
+//
+// Tudo o que diz respeito às instruções nasce aqui:
+//   • a CPU (src/core/cpu.js) despacha pelos opcodes gerados nesta tabela;
+//   • o assembler (src/tools/assembler.js) calcula tamanho e codificação daqui;
+//   • o desmontador, a referência da ISA (docs) e os testes também.
+// Nunca defina tamanho, ciclos ou opcode de instrução em outro arquivo.
+// =============================================================================
+
+/** Máscaras dos bits do registrador de estado P. */
+const FLAGS = { C: 0x01, Z: 0x02, I: 0x04, V: 0x40, N: 0x80 };
+
+/**
+ * Modos de endereçamento.
+ *  size: bytes da instrução (opcode + operandos)
+ *  ptr : leituras extras de ponteiro (indiretos) — cada uma custa 1 ciclo
+ *  mem : true se a instrução acessa dado na memória (custa ciclos de dado)
+ */
+const MODES = {
+  imp:  { size: 1, ptr: 0, mem: false, sintaxe: '',        nome: 'Implícito' },
+  acc:  { size: 1, ptr: 0, mem: false, sintaxe: 'A',       nome: 'Acumulador' },
+  imm:  { size: 2, ptr: 0, mem: false, sintaxe: '#n',      nome: 'Imediato' },
+  zp:   { size: 2, ptr: 0, mem: true,  sintaxe: 'zp',      nome: 'Página zero' },
+  zpx:  { size: 2, ptr: 0, mem: true,  sintaxe: 'zp,X',    nome: 'Página zero indexado por X' },
+  zpy:  { size: 2, ptr: 0, mem: true,  sintaxe: 'zp,Y',    nome: 'Página zero indexado por Y' },
+  abs:  { size: 3, ptr: 0, mem: true,  sintaxe: 'end',     nome: 'Absoluto' },
+  absx: { size: 3, ptr: 0, mem: true,  sintaxe: 'end,X',   nome: 'Absoluto indexado por X' },
+  absy: { size: 3, ptr: 0, mem: true,  sintaxe: 'end,Y',   nome: 'Absoluto indexado por Y' },
+  ind:  { size: 3, ptr: 2, mem: false, sintaxe: '(end)',   nome: 'Indireto (só JMP)' },
+  izx:  { size: 2, ptr: 2, mem: true,  sintaxe: '(zp,X)',  nome: 'Indireto pré-indexado por X' },
+  izy:  { size: 2, ptr: 2, mem: true,  sintaxe: '(zp),Y',  nome: 'Indireto pós-indexado por Y' },
+  rel:  { size: 2, ptr: 0, mem: false, sintaxe: 'rótulo',  nome: 'Relativo (desvios)' },
+  sr:   { size: 2, ptr: 0, mem: true,  sintaxe: 'n,S',     nome: 'Relativo à pilha (melhoria didática)' },
+};
+
+// Conjuntos de modos reutilizados
+const M_ALU = ['imm', 'zp', 'zpx', 'abs', 'absx', 'absy', 'izx', 'izy', 'sr'];
+const M_RMW = ['acc', 'zp', 'zpx', 'abs', 'absx'];
+
+/**
+ * Definição das instruções. A ORDEM desta lista define os opcodes:
+ * cada par (instrução, modo) recebe o próximo número, a partir de $00.
+ *  ac   : tipo de acesso ao dado — 'r' leitura, 'w' escrita, 'rw' leitura+escrita, '-' nenhum
+ *  extra: ciclos extras fixos (acessos à pilha)
+ *  flags: flags afetadas (documentação e testes)
+ */
+const INSTRUCOES = [
+  // ---- Controle ----
+  { m: 'BRK', g: 'Controle', modes: ['imp'], ac: '-', flags: '', d: 'Ponto de parada: interrompe a execução para o depurador. Executar de novo continua após o BRK. O opcode $00 é BRK: saltar para memória vazia para a máquina.' },
+  { m: 'NOP', g: 'Controle', modes: ['imp'], ac: '-', flags: '', d: 'Nenhuma operação.' },
+  { m: 'HLT', g: 'Controle', modes: ['imp'], ac: '-', flags: '', d: 'Para a CPU definitivamente (fim do programa). Extra didático: não existe no 6502.' },
+  { m: 'WAI', g: 'Controle', modes: ['imp'], ac: '-', flags: '', d: 'Espera: a CPU dorme até o início do próximo VBlank ou uma interrupção. Usada para sincronizar jogos a 60 quadros/s.' },
+  // ---- Carga ----
+  { m: 'LDA', g: 'Carga', modes: M_ALU, ac: 'r', flags: 'NZ', d: 'A ← M' },
+  { m: 'LDX', g: 'Carga', modes: ['imm', 'zp', 'zpy', 'abs', 'absy'], ac: 'r', flags: 'NZ', d: 'X ← M' },
+  { m: 'LDY', g: 'Carga', modes: ['imm', 'zp', 'zpx', 'abs', 'absx'], ac: 'r', flags: 'NZ', d: 'Y ← M' },
+  // ---- Armazenamento ----
+  { m: 'STA', g: 'Armazenamento', modes: ['zp', 'zpx', 'abs', 'absx', 'absy', 'izx', 'izy', 'sr'], ac: 'w', flags: '', d: 'M ← A' },
+  { m: 'STX', g: 'Armazenamento', modes: ['zp', 'zpy', 'abs'], ac: 'w', flags: '', d: 'M ← X' },
+  { m: 'STY', g: 'Armazenamento', modes: ['zp', 'zpx', 'abs'], ac: 'w', flags: '', d: 'M ← Y' },
+  { m: 'STZ', g: 'Armazenamento', modes: ['zp', 'zpx', 'abs', 'absx'], ac: 'w', flags: '', d: 'M ← 0' },
+  // ---- Transferência ----
+  { m: 'TAX', g: 'Transferência', modes: ['imp'], ac: '-', flags: 'NZ', d: 'X ← A' },
+  { m: 'TAY', g: 'Transferência', modes: ['imp'], ac: '-', flags: 'NZ', d: 'Y ← A' },
+  { m: 'TXA', g: 'Transferência', modes: ['imp'], ac: '-', flags: 'NZ', d: 'A ← X' },
+  { m: 'TYA', g: 'Transferência', modes: ['imp'], ac: '-', flags: 'NZ', d: 'A ← Y' },
+  { m: 'TSX', g: 'Transferência', modes: ['imp'], ac: '-', flags: 'NZ', d: 'X ← SP' },
+  { m: 'TXS', g: 'Transferência', modes: ['imp'], ac: '-', flags: '', d: 'SP ← X' },
+  // ---- Pilha ----
+  { m: 'PHA', g: 'Pilha', modes: ['imp'], ac: '-', extra: 1, flags: '', d: 'Empilha A: M[$0100+SP] ← A; SP ← SP−1' },
+  { m: 'PHP', g: 'Pilha', modes: ['imp'], ac: '-', extra: 1, flags: '', d: 'Empilha P' },
+  { m: 'PHX', g: 'Pilha', modes: ['imp'], ac: '-', extra: 1, flags: '', d: 'Empilha X' },
+  { m: 'PHY', g: 'Pilha', modes: ['imp'], ac: '-', extra: 1, flags: '', d: 'Empilha Y' },
+  { m: 'PLA', g: 'Pilha', modes: ['imp'], ac: '-', extra: 1, flags: 'NZ', d: 'Desempilha em A: SP ← SP+1; A ← M[$0100+SP]' },
+  { m: 'PLP', g: 'Pilha', modes: ['imp'], ac: '-', extra: 1, flags: 'NVIZC', d: 'Desempilha em P' },
+  { m: 'PLX', g: 'Pilha', modes: ['imp'], ac: '-', extra: 1, flags: 'NZ', d: 'Desempilha em X' },
+  { m: 'PLY', g: 'Pilha', modes: ['imp'], ac: '-', extra: 1, flags: 'NZ', d: 'Desempilha em Y' },
+  // ---- Aritmética ----
+  { m: 'ADD', g: 'Aritmética', modes: M_ALU, ac: 'r', flags: 'NVZC', d: 'A ← A + M (ignora o carry de entrada). Extra didático.' },
+  { m: 'ADC', g: 'Aritmética', modes: M_ALU, ac: 'r', flags: 'NVZC', d: 'A ← A + M + C' },
+  { m: 'SUB', g: 'Aritmética', modes: M_ALU, ac: 'r', flags: 'NVZC', d: 'A ← A − M (ignora o empréstimo de entrada). C=1 se não houve empréstimo. Extra didático.' },
+  { m: 'SBC', g: 'Aritmética', modes: M_ALU, ac: 'r', flags: 'NVZC', d: 'A ← A − M − (1−C)' },
+  // ---- Lógica ----
+  { m: 'AND', g: 'Lógica', modes: M_ALU, ac: 'r', flags: 'NZ', d: 'A ← A AND M' },
+  { m: 'ORA', g: 'Lógica', modes: M_ALU, ac: 'r', flags: 'NZ', d: 'A ← A OR M' },
+  { m: 'EOR', g: 'Lógica', modes: M_ALU, ac: 'r', flags: 'NZ', d: 'A ← A XOR M' },
+  { m: 'BIT', g: 'Lógica', modes: ['imm', 'zp', 'abs'], ac: 'r', flags: 'NVZ', d: 'Z ← (A AND M)=0; N ← M7; V ← M6 (no modo imediato só Z muda)' },
+  // ---- Comparação ----
+  { m: 'CMP', g: 'Comparação', modes: M_ALU, ac: 'r', flags: 'NZC', d: 'Calcula A − M e ajusta flags (C=1 se A ≥ M sem sinal)' },
+  { m: 'CPX', g: 'Comparação', modes: ['imm', 'zp', 'abs'], ac: 'r', flags: 'NZC', d: 'Calcula X − M e ajusta flags' },
+  { m: 'CPY', g: 'Comparação', modes: ['imm', 'zp', 'abs'], ac: 'r', flags: 'NZC', d: 'Calcula Y − M e ajusta flags' },
+  // ---- Incremento / decremento ----
+  { m: 'INC', g: 'Incremento', modes: M_RMW, ac: 'rw', flags: 'NZ', d: 'M ← M + 1 (ou A, no modo acumulador)' },
+  { m: 'DEC', g: 'Incremento', modes: M_RMW, ac: 'rw', flags: 'NZ', d: 'M ← M − 1 (ou A)' },
+  { m: 'INX', g: 'Incremento', modes: ['imp'], ac: '-', flags: 'NZ', d: 'X ← X + 1' },
+  { m: 'INY', g: 'Incremento', modes: ['imp'], ac: '-', flags: 'NZ', d: 'Y ← Y + 1' },
+  { m: 'DEX', g: 'Incremento', modes: ['imp'], ac: '-', flags: 'NZ', d: 'X ← X − 1' },
+  { m: 'DEY', g: 'Incremento', modes: ['imp'], ac: '-', flags: 'NZ', d: 'Y ← Y − 1' },
+  // ---- Deslocamento ----
+  { m: 'ASL', g: 'Deslocamento', modes: M_RMW, ac: 'rw', flags: 'NZC', d: 'C ← b7; M ← M << 1' },
+  { m: 'LSR', g: 'Deslocamento', modes: M_RMW, ac: 'rw', flags: 'NZC', d: 'C ← b0; M ← M >> 1' },
+  { m: 'ROL', g: 'Deslocamento', modes: M_RMW, ac: 'rw', flags: 'NZC', d: 'Rotação à esquerda através do carry' },
+  { m: 'ROR', g: 'Deslocamento', modes: M_RMW, ac: 'rw', flags: 'NZC', d: 'Rotação à direita através do carry' },
+  // ---- Desvio e subrotina ----
+  { m: 'JMP', g: 'Desvio', modes: ['abs', 'ind'], ac: '-', flags: '', d: 'PC ← endereço' },
+  { m: 'JSR', g: 'Subrotina', modes: ['abs'], ac: '-', extra: 2, flags: '', d: 'Empilha o endereço de retorno (byte alto, depois baixo) e salta. Retorno = endereço da instrução seguinte (o 6502 empilha retorno−1).' },
+  { m: 'RTS', g: 'Subrotina', modes: ['imp'], ac: '-', extra: 2, flags: '', d: 'Desempilha o endereço de retorno (baixo, depois alto) e salta para ele.' },
+  { m: 'RTI', g: 'Subrotina', modes: ['imp'], ac: '-', extra: 3, flags: 'NVIZC', d: 'Retorno de interrupção: desempilha P e depois PC.' },
+  { m: 'BEQ', g: 'Desvio', modes: ['rel'], ac: '-', flags: '', d: 'Desvia se Z=1 (igual / zero)' },
+  { m: 'BNE', g: 'Desvio', modes: ['rel'], ac: '-', flags: '', d: 'Desvia se Z=0 (diferente)' },
+  { m: 'BCS', g: 'Desvio', modes: ['rel'], ac: '-', flags: '', d: 'Desvia se C=1 (≥ sem sinal)' },
+  { m: 'BCC', g: 'Desvio', modes: ['rel'], ac: '-', flags: '', d: 'Desvia se C=0 (< sem sinal)' },
+  { m: 'BMI', g: 'Desvio', modes: ['rel'], ac: '-', flags: '', d: 'Desvia se N=1 (negativo)' },
+  { m: 'BPL', g: 'Desvio', modes: ['rel'], ac: '-', flags: '', d: 'Desvia se N=0 (positivo)' },
+  { m: 'BVS', g: 'Desvio', modes: ['rel'], ac: '-', flags: '', d: 'Desvia se V=1 (overflow)' },
+  { m: 'BVC', g: 'Desvio', modes: ['rel'], ac: '-', flags: '', d: 'Desvia se V=0' },
+  { m: 'BRA', g: 'Desvio', modes: ['rel'], ac: '-', flags: '', d: 'Desvio relativo incondicional' },
+  // ---- Flags ----
+  { m: 'CLC', g: 'Flags', modes: ['imp'], ac: '-', flags: 'C', d: 'C ← 0' },
+  { m: 'SEC', g: 'Flags', modes: ['imp'], ac: '-', flags: 'C', d: 'C ← 1' },
+  { m: 'CLI', g: 'Flags', modes: ['imp'], ac: '-', flags: 'I', d: 'I ← 0 (habilita IRQ)' },
+  { m: 'SEI', g: 'Flags', modes: ['imp'], ac: '-', flags: 'I', d: 'I ← 1 (mascara IRQ)' },
+  { m: 'CLV', g: 'Flags', modes: ['imp'], ac: '-', flags: 'V', d: 'V ← 0' },
+];
+
+/** Desvio tomado custa +1 ciclo. Entrada em interrupção custa 7 ciclos. */
+const CICLOS_DESVIO_TOMADO = 1;
+const CICLOS_INTERRUPCAO = 7;
+
+/**
+ * Regra de ciclos (simples e explicável, ADR-003):
+ *   1 ciclo por byte da instrução + 1 por leitura de ponteiro
+ *   + 1 por acesso a dado (2 em leitura-modificação-escrita) + extras de pilha.
+ */
+function ciclosDe(instr, modo) {
+  const md = MODES[modo];
+  let c = md.size + md.ptr + (instr.extra || 0);
+  if (md.mem) c += instr.ac === 'rw' ? 2 : instr.ac === '-' ? 0 : 1;
+  return c;
+}
+
+/** OPCODES[op] → { op, m, mode, size, cycles, instr } (null se inválido). */
+const OPCODES = new Array(256).fill(null);
+/** ENCODE['LDA imm'] → opcode */
+const ENCODE = Object.create(null);
+/** MNEMONICOS['LDA'] → instrução (com lista de modos) */
+const MNEMONICOS = Object.create(null);
+
+{
+  let op = 0;
+  for (const instr of INSTRUCOES) {
+    MNEMONICOS[instr.m] = instr;
+    for (const mode of instr.modes) {
+      if (op > 255) throw new Error('ISA: mais de 256 opcodes');
+      const e = { op, m: instr.m, mode, size: MODES[mode].size, cycles: ciclosDe(instr, mode), instr };
+      OPCODES[op] = e;
+      ENCODE[instr.m + ' ' + mode] = op;
+      op++;
+    }
+  }
+}
+
+/** Apelidos aceitos pelo assembler (compatibilidade com a v0.1). */
+const APELIDOS = { PUSH: 'PHA', POP: 'PLA', JZ: 'BEQ', JNZ: 'BNE', JC: 'BCS', JNC: 'BCC' };
+
+// =============================================================================
+// Mapa de memória (ADR-005) e registradores de E/S
+// =============================================================================
+const MAPA = [
+  { de: 0x0000, ate: 0x00FF, nome: 'Página zero', d: 'Variáveis rápidas e ponteiros (modos zp, (zp),Y). O runtime C usa $00–$1F.' },
+  { de: 0x0100, ate: 0x01FF, nome: 'Pilha', d: 'Pilha de hardware. SP aponta para a próxima posição livre ($0100+SP).' },
+  { de: 0x0200, ate: 0x02FF, nome: 'Cópia da OAM', d: 'Convenção: 64 sprites × 4 bytes enviados à PPU por DMA (OAM_DMA ← $02).' },
+  { de: 0x0300, ate: 0x5FFF, nome: 'RAM geral', d: 'Dados do programa. Variáveis globais do Wakatta C começam em $0300.' },
+  { de: 0x6000, ate: 0x603F, nome: 'PPU', d: 'Registradores do hardware gráfico.' },
+  { de: 0x6040, ate: 0x607F, nome: 'APU', d: 'Registradores do hardware sonoro.' },
+  { de: 0x6080, ate: 0x608F, nome: 'Entrada', d: 'Controles e teclado.' },
+  { de: 0x6090, ate: 0x60FF, nome: 'Sistema', d: 'Contador de quadros, gerador aleatório, console de depuração.' },
+  { de: 0x6100, ate: 0x7FFF, nome: 'Reservado', d: 'Não mapeado: leitura devolve 0; escrita é ignorada e gera aviso.' },
+  { de: 0x8000, ate: 0xFFF9, nome: 'ROM', d: 'Programa e dados constantes. Escritas são bloqueadas e geram aviso.' },
+  { de: 0xFFFA, ate: 0xFFFF, nome: 'Vetores', d: '$FFFA NMI · $FFFC RESET · $FFFE IRQ (endereços de 16 bits).' },
+];
+
+/** Registradores de E/S. Predefinidos como constantes no assembler. */
+const REG = {
+  // PPU
+  PPU_CTRL: 0x6000, PPU_MASK: 0x6001, PPU_STATUS: 0x6002, OAM_ADDR: 0x6003, OAM_DATA: 0x6004,
+  SCROLL_X: 0x6005, SCROLL_XH: 0x6006, SCROLL_Y: 0x6007, SCROLL_YH: 0x6008,
+  VRAM_ADDR_HI: 0x6009, VRAM_ADDR_LO: 0x600A, VRAM_DATA: 0x600B, OAM_DMA: 0x600C, SPLIT_Y: 0x600D,
+  COL_A: 0x600E, COL_B: 0x600F, BMP_X: 0x6010, BMP_Y: 0x6011, BMP_COLOR: 0x6012, BMP_FILL: 0x6013,
+  VRAM_INC: 0x6014,
+  // APU (canal n: base + 8n)
+  APU_P1: 0x6040, APU_P2: 0x6048, APU_TRI: 0x6050, APU_NOISE: 0x6058,
+  APU_ENABLE: 0x6060, APU_MASTER: 0x6061,
+  // Entrada
+  PAD1: 0x6080, PAD1_PRESS: 0x6081, PAD1_REL: 0x6082, PAD2: 0x6083, PAD2_PRESS: 0x6084, PAD2_REL: 0x6085,
+  KEY_CHAR: 0x6086,
+  // Sistema
+  FRAME_LO: 0x6090, FRAME_HI: 0x6091, RNG: 0x6092, CONSOLE_CHAR: 0x6094, PRINT_U8: 0x6095,
+  PRINT_LO: 0x6096, PRINT_HI: 0x6097,
+  // Vetores
+  VEC_NMI: 0xFFFA, VEC_RESET: 0xFFFC, VEC_IRQ: 0xFFFE,
+};
+
+/** Deslocamentos dos registradores de cada canal da APU. */
+const APU_CANAL = { CTRL: 0, FREQ_LO: 1, FREQ_HI: 2, LENGTH: 3, ENV_RATE: 4, SWEEP: 5, TRIGGER: 6, STATUS: 7 };
+
+/** Bits dos botões (registradores PAD1/PAD2). */
+const BOTOES = { RIGHT: 0x01, LEFT: 0x02, DOWN: 0x04, UP: 0x08, START: 0x10, SELECT: 0x20, B: 0x40, A: 0x80 };
+
+/** Temporização (ADR-004). */
+const TEMPO = {
+  CICLOS_POR_LINHA: 114,
+  LINHAS_POR_QUADRO: 262,
+  LINHAS_VISIVEIS: 240,
+  LINHA_VBLANK: 241,
+  QUADROS_POR_SEGUNDO: 60,
+};
+TEMPO.CICLOS_POR_QUADRO = TEMPO.CICLOS_POR_LINHA * TEMPO.LINHAS_POR_QUADRO; // 29 868
+TEMPO.CLOCK_HZ = TEMPO.CICLOS_POR_QUADRO * TEMPO.QUADROS_POR_SEGUNDO;      // 1 792 080
+
+const TELA = { LARGURA: 256, ALTURA: 240 };
+
+/** Utilitário: hexadecimal com zeros à esquerda. */
+function hex(v, digitos = 2) {
+  return (v >>> 0).toString(16).toUpperCase().padStart(digitos, '0');
+}
+
+
+// ===== src/core/fonte.js =====
+// =============================================================================
+// Wakatta8bits — ROM de caracteres (fonte 5×7 original)
+// Desenvolvido por Prof. Dr. Eduardo Wenzel Brião.
+//
+// Ao ligar, a PPU copia estes glifos para a tabela de padrões do fundo:
+// tile N = caractere ASCII N (32 a 95). Minúsculas (97–122) recebem os mesmos
+// desenhos das maiúsculas. O tile 1 é um bloco sólido. Cada glifo ocupa as
+// colunas 1–5 e as linhas 0–6 do tile 8×8, desenhado com a cor 1 da subpaleta.
+// =============================================================================
+
+// Cada glifo: 7 linhas de 5 colunas ('#' = pixel aceso).
+const GLIFOS = {
+  ' ': ['.....', '.....', '.....', '.....', '.....', '.....', '.....'],
+  '!': ['..#..', '..#..', '..#..', '..#..', '..#..', '.....', '..#..'],
+  '"': ['.#.#.', '.#.#.', '.....', '.....', '.....', '.....', '.....'],
+  '#': ['.#.#.', '#####', '.#.#.', '.#.#.', '#####', '.#.#.', '.....'],
+  '$': ['..#..', '.####', '#.#..', '.###.', '..#.#', '####.', '..#..'],
+  '%': ['##..#', '##.#.', '..#..', '.#...', '#..##', '...##', '.....'],
+  '&': ['.##..', '#..#.', '.##..', '#.#.#', '#..#.', '.##.#', '.....'],
+  "'": ['..#..', '..#..', '.....', '.....', '.....', '.....', '.....'],
+  '(': ['...#.', '..#..', '.#...', '.#...', '.#...', '..#..', '...#.'],
+  ')': ['.#...', '..#..', '...#.', '...#.', '...#.', '..#..', '.#...'],
+  '*': ['.....', '#.#.#', '.###.', '#####', '.###.', '#.#.#', '.....'],
+  '+': ['.....', '..#..', '..#..', '#####', '..#..', '..#..', '.....'],
+  ',': ['.....', '.....', '.....', '.....', '..##.', '..#..', '.#...'],
+  '-': ['.....', '.....', '.....', '#####', '.....', '.....', '.....'],
+  '.': ['.....', '.....', '.....', '.....', '.....', '..##.', '..##.'],
+  '/': ['....#', '....#', '...#.', '..#..', '.#...', '#....', '#....'],
+  '0': ['.###.', '#...#', '#..##', '#.#.#', '##..#', '#...#', '.###.'],
+  '1': ['..#..', '.##..', '..#..', '..#..', '..#..', '..#..', '.###.'],
+  '2': ['.###.', '#...#', '....#', '..##.', '.#...', '#....', '#####'],
+  '3': ['#####', '...#.', '..#..', '...#.', '....#', '#...#', '.###.'],
+  '4': ['...#.', '..##.', '.#.#.', '#..#.', '#####', '...#.', '...#.'],
+  '5': ['#####', '#....', '####.', '....#', '....#', '#...#', '.###.'],
+  '6': ['..##.', '.#...', '#....', '####.', '#...#', '#...#', '.###.'],
+  '7': ['#####', '....#', '...#.', '..#..', '.#...', '.#...', '.#...'],
+  '8': ['.###.', '#...#', '#...#', '.###.', '#...#', '#...#', '.###.'],
+  '9': ['.###.', '#...#', '#...#', '.####', '....#', '...#.', '.##..'],
+  ':': ['.....', '..#..', '..#..', '.....', '..#..', '..#..', '.....'],
+  ';': ['.....', '..#..', '..#..', '.....', '..#..', '..#..', '.#...'],
+  '<': ['...#.', '..#..', '.#...', '#....', '.#...', '..#..', '...#.'],
+  '=': ['.....', '.....', '#####', '.....', '#####', '.....', '.....'],
+  '>': ['.#...', '..#..', '...#.', '....#', '...#.', '..#..', '.#...'],
+  '?': ['.###.', '#...#', '....#', '...#.', '..#..', '.....', '..#..'],
+  '@': ['.###.', '#...#', '#.###', '#.#.#', '#.###', '#....', '.###.'],
+  'A': ['.###.', '#...#', '#...#', '#####', '#...#', '#...#', '#...#'],
+  'B': ['####.', '#...#', '#...#', '####.', '#...#', '#...#', '####.'],
+  'C': ['.###.', '#...#', '#....', '#....', '#....', '#...#', '.###.'],
+  'D': ['####.', '#...#', '#...#', '#...#', '#...#', '#...#', '####.'],
+  'E': ['#####', '#....', '#....', '####.', '#....', '#....', '#####'],
+  'F': ['#####', '#....', '#....', '####.', '#....', '#....', '#....'],
+  'G': ['.###.', '#...#', '#....', '#.###', '#...#', '#...#', '.####'],
+  'H': ['#...#', '#...#', '#...#', '#####', '#...#', '#...#', '#...#'],
+  'I': ['.###.', '..#..', '..#..', '..#..', '..#..', '..#..', '.###.'],
+  'J': ['..###', '...#.', '...#.', '...#.', '...#.', '#..#.', '.##..'],
+  'K': ['#...#', '#..#.', '#.#..', '##...', '#.#..', '#..#.', '#...#'],
+  'L': ['#....', '#....', '#....', '#....', '#....', '#....', '#####'],
+  'M': ['#...#', '##.##', '#.#.#', '#.#.#', '#...#', '#...#', '#...#'],
+  'N': ['#...#', '#...#', '##..#', '#.#.#', '#..##', '#...#', '#...#'],
+  'O': ['.###.', '#...#', '#...#', '#...#', '#...#', '#...#', '.###.'],
+  'P': ['####.', '#...#', '#...#', '####.', '#....', '#....', '#....'],
+  'Q': ['.###.', '#...#', '#...#', '#...#', '#.#.#', '#..#.', '.##.#'],
+  'R': ['####.', '#...#', '#...#', '####.', '#.#..', '#..#.', '#...#'],
+  'S': ['.####', '#....', '#....', '.###.', '....#', '....#', '####.'],
+  'T': ['#####', '..#..', '..#..', '..#..', '..#..', '..#..', '..#..'],
+  'U': ['#...#', '#...#', '#...#', '#...#', '#...#', '#...#', '.###.'],
+  'V': ['#...#', '#...#', '#...#', '#...#', '#...#', '.#.#.', '..#..'],
+  'W': ['#...#', '#...#', '#...#', '#.#.#', '#.#.#', '#.#.#', '.#.#.'],
+  'X': ['#...#', '#...#', '.#.#.', '..#..', '.#.#.', '#...#', '#...#'],
+  'Y': ['#...#', '#...#', '.#.#.', '..#..', '..#..', '..#..', '..#..'],
+  'Z': ['#####', '....#', '...#.', '..#..', '.#...', '#....', '#####'],
+  '[': ['.###.', '.#...', '.#...', '.#...', '.#...', '.#...', '.###.'],
+  '\\': ['#....', '#....', '.#...', '..#..', '...#.', '....#', '....#'],
+  ']': ['.###.', '...#.', '...#.', '...#.', '...#.', '...#.', '.###.'],
+  '^': ['..#..', '.#.#.', '#...#', '.....', '.....', '.....', '.....'],
+  '_': ['.....', '.....', '.....', '.....', '.....', '.....', '#####'],
+};
+
+/** Converte um glifo em 8 bytes (plano 0 do tile). */
+function glifoParaBytes(linhas) {
+  const b = new Array(8).fill(0);
+  for (let y = 0; y < 7; y++) {
+    let v = 0;
+    for (let x = 0; x < 5; x++) if (linhas[y][x] === '#') v |= 0x40 >> x; // colunas 1..5
+    b[y] = v;
+  }
+  return b;
+}
+
+/**
+ * Grava a fonte numa tabela de padrões 2 bpp (16 bytes por tile:
+ * 8 bytes do plano 0 seguidos de 8 bytes do plano 1).
+ */
+function gravarFonte(vram, base = 0x0000) {
+  for (const [ch, linhas] of Object.entries(GLIFOS)) {
+    const bytes = glifoParaBytes(linhas);
+    const codigos = [ch.charCodeAt(0)];
+    if (ch >= 'A' && ch <= 'Z') codigos.push(ch.toLowerCase().charCodeAt(0));
+    for (const t of codigos) {
+      for (let i = 0; i < 8; i++) { vram[base + t * 16 + i] = bytes[i]; vram[base + t * 16 + 8 + i] = 0; }
+    }
+  }
+  // Tile 1: bloco sólido na cor 1.
+  for (let i = 0; i < 8; i++) { vram[base + 16 + i] = 0xFF; vram[base + 24 + i] = 0; }
+}
+
+
+// ===== src/core/ppu.js =====
+// =============================================================================
+// Wakatta8bits — Wakatta PPU (unidade de processamento de imagem)
+// Desenvolvido por Prof. Dr. Eduardo Wenzel Brião.
+//
+// Modelo inspirado no NES, com melhorias didáticas (ADR-006):
+//  • VRAM própria (16 KB), fora do espaço da CPU, acessada por portas;
+//  • paleta mestra fixa de 256 cores; paleta RAM de 32 entradas;
+//  • tiles 8×8 de 2 bits por pixel; tilemap 64×60 (quatro telas); scroll X/Y;
+//  • atributo por tile (subpaleta e espelhamento);
+//  • 64 sprites 8×8 ou 8×16, até 16 por linha, prioridade, colisões em hardware;
+//  • camada bitmap 256×240 (um índice de cor por pixel) para as primeiras aulas.
+// A renderização é feita linha a linha (renderLine) para um buffer RGBA, sem DOM.
+//
+// Mapa da VRAM:
+//   $0000–$0FFF  tabela de padrões 0 (fundo)  — 256 tiles × 16 bytes
+//   $1000–$1FFF  tabela de padrões 1 (sprites) — 256 tiles × 16 bytes
+//   $2000–$2EFF  tilemap: 64 colunas × 60 linhas (1 byte = nº do tile)
+//   $3000–$3EFF  atributos: 1 byte por posição do tilemap
+//                bits 0–1 subpaleta · bit 6 espelho H · bit 7 espelho V
+//   $3F00–$3F0F  paleta RAM do fundo  (4 subpaletas × 4 cores; $3F00 = cor de fundo)
+//   $3F10–$3F1F  paleta RAM dos sprites (4 subpaletas × 4 cores; cor 0 = transparente)
+// =============================================================================
+
+const VRAM = { PADROES_FUNDO: 0x0000, PADROES_SPRITE: 0x1000, TILEMAP: 0x2000, ATRIBUTOS: 0x3000, PALETA: 0x3F00 };
+const TILEMAP_COLS = 64, TILEMAP_LINHAS = 60;
+const MUNDO_L = TILEMAP_COLS * 8, MUNDO_A = TILEMAP_LINHAS * 8; // 512 × 480
+
+/** Matizes (graus) das linhas 1–15 da paleta mestra. */
+const MATIZES = [0, 25, 45, 58, 80, 110, 135, 165, 185, 205, 225, 250, 275, 300, 330];
+const NOMES_MATIZES = ['cinzas', 'vermelho', 'laranja', 'âmbar', 'amarelo', 'lima', 'verde-claro', 'verde', 'verde-água',
+  'ciano', 'celeste', 'azul', 'anil', 'violeta', 'magenta', 'rosa'];
+/**
+ * Paleta mestra de 256 cores: índice = matiz·16 + luminosidade.
+ *  Linha 0 ($00–$0F): cinzas do preto ($00) ao branco ($0F).
+ *  Linhas 1–15: 15 matizes (MATIZES), 16 luminosidades (escuro → claro).
+ */
+function gerarPaletaMestra() {
+  const p = new Uint8Array(256 * 3);
+  const hsl = (h, s, l) => {
+    const k = n => (n + h / 30) % 12, a = s * Math.min(l, 1 - l);
+    const f = n => l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1));
+    return [f(0), f(8), f(4)].map(v => Math.round(v * 255));
+  };
+  for (let i = 0; i < 256; i++) {
+    const mat = i >> 4, lum = i & 15;
+    let rgb;
+    if (mat === 0) { const v = Math.round(lum * 255 / 15); rgb = [v, v, v]; }
+    else rgb = hsl(MATIZES[mat - 1], 0.85, 0.06 + 0.88 * lum / 15);
+    p.set(rgb, i * 3);
+  }
+  return p;
+}
+const PALETA_MESTRA = gerarPaletaMestra();
+
+class PPU {
+  constructor() {
+    this.vram = new Uint8Array(0x4000);
+    this.oam = new Uint8Array(256);
+    this.bitmap = new Uint8Array(256 * 240);
+    this.frame = new Uint8ClampedArray(256 * 240 * 4);   // saída RGBA
+    this.reset();
+  }
+
+  /** Estado de ligar: limpa memórias e grava a ROM de caracteres e a paleta padrão. */
+  reset() {
+    this.vram.fill(0); this.oam.fill(0xFF); this.bitmap.fill(0);
+    gravarFonte(this.vram, VRAM.PADROES_FUNDO);
+    // Paleta padrão: fundo preto; texto branco; demais subpaletas variadas.
+    const pad = [0x00, 0x0F, 0x08, 0x04,  0x00, 0x1A, 0x18, 0x15,  0x00, 0x6A, 0x68, 0x65,  0x00, 0xBA, 0xB8, 0xB5,
+                 0x00, 0x0F, 0x18, 0x28,  0x00, 0x3B, 0x68, 0x24,  0x00, 0x9B, 0xB8, 0x0F,  0x00, 0xEA, 0xD8, 0x0F];
+    this.vram.set(pad, VRAM.PALETA);
+    this.ctrl = 0; this.mask = 0x07;          // bitmap + fundo + sprites ligados
+    this.vblank = 0; this.sprite0 = 0; this.overflow = 0; this.colisao = 0;
+    this.colA = 0xFF; this.colB = 0xFF;
+    this.oamAddr = 0; this.vaddr = 0; this.vinc = 1;
+    this.scrollX = 0; this.scrollY = 0; this.splitY = 0;
+    this.bmpX = 0; this.bmpY = 0;
+    this.frame.fill(255);
+  }
+
+  get nmiHabilitado() { return (this.ctrl & 0x80) !== 0; }
+  get sprites8x16() { return (this.ctrl & 0x20) !== 0; }
+
+  // ----------------------------------------------------------- registradores
+  /** Leitura de registrador (deslocamento a partir de $6000). */
+  read(r) {
+    switch (r) {
+      case 0x00: return this.ctrl;
+      case 0x01: return this.mask;
+      case 0x02: {
+        const v = (this.vblank << 7) | (this.sprite0 << 6) | (this.overflow << 5) | (this.colisao << 4);
+        this.vblank = 0;                       // ler o status limpa o VBlank (como no NES)
+        return v;
+      }
+      case 0x03: return this.oamAddr;
+      case 0x04: return this.oam[this.oamAddr];
+      case 0x05: return this.scrollX & 0xFF;
+      case 0x06: return this.scrollX >> 8;
+      case 0x07: return this.scrollY & 0xFF;
+      case 0x08: return this.scrollY >> 8;
+      case 0x09: return this.vaddr >> 8;
+      case 0x0A: return this.vaddr & 0xFF;
+      case 0x0B: { const v = this.vram[this.vaddr & 0x3FFF]; this.vaddr = (this.vaddr + this.vinc) & 0x3FFF; return v; }
+      case 0x0D: return this.splitY;
+      case 0x0E: return this.colA;
+      case 0x0F: return this.colB;
+      case 0x10: return this.bmpX;
+      case 0x11: return this.bmpY;
+      case 0x12: return this.bmpY < 240 ? this.bitmap[this.bmpY * 256 + this.bmpX] : 0;
+      case 0x14: return this.vinc;
+    }
+    return 0;
+  }
+
+  /** Escrita de registrador. Retorna {dma: página} quando é pedido DMA de OAM. */
+  write(r, v) {
+    switch (r) {
+      case 0x00: this.ctrl = v; break;
+      case 0x01: this.mask = v; break;
+      case 0x03: this.oamAddr = v; break;
+      case 0x04: this.oam[this.oamAddr] = v; this.oamAddr = (this.oamAddr + 1) & 0xFF; break;
+      case 0x05: this.scrollX = (this.scrollX & 0x100) | v; break;
+      case 0x06: this.scrollX = (this.scrollX & 0xFF) | ((v & 1) << 8); break;
+      case 0x07: this.scrollY = (this.scrollY & 0x100) | v; break;
+      case 0x08: this.scrollY = (this.scrollY & 0xFF) | ((v & 1) << 8); break;
+      case 0x09: this.vaddr = ((v & 0x3F) << 8) | (this.vaddr & 0xFF); break;
+      case 0x0A: this.vaddr = (this.vaddr & 0x3F00) | v; break;
+      case 0x0B: this.vram[this.vaddr & 0x3FFF] = v; this.vaddr = (this.vaddr + this.vinc) & 0x3FFF; break;
+      case 0x0C: return { dma: v };
+      case 0x0D: this.splitY = v; break;
+      case 0x10: this.bmpX = v; break;
+      case 0x11: this.bmpY = v; break;
+      case 0x12:                              // plota em (X,Y) e avança X
+        if (this.bmpY < 240) this.bitmap[this.bmpY * 256 + this.bmpX] = v;
+        this.bmpX = (this.bmpX + 1) & 0xFF;
+        break;
+      case 0x13: this.bitmap.fill(v); break;  // preenche o bitmap inteiro
+      case 0x14: this.vinc = v || 1; break;
+    }
+    return null;
+  }
+
+  /** Copia 256 bytes para a OAM (DMA). */
+  dma(bytes) { this.oam.set(bytes.subarray(0, 256)); }
+
+  // ----------------------------------------------------------- quadro
+  inicioVBlank() { this.vblank = 1; }
+  /** Fim do quadro: limpa flags de VBlank, sprite 0, overflow e colisão. */
+  fimQuadro() { this.vblank = 0; this.sprite0 = 0; this.overflow = 0; this.colisao = 0; this.colA = 0xFF; this.colB = 0xFF; }
+
+  /** Cor (índice mestre) de um pixel do fundo em coordenadas do mundo. Retorna -1 se transparente. */
+  pixelFundo(wx, wy) {
+    const tx = wx >> 3, ty = wy >> 3, idx = ty * TILEMAP_COLS + tx;
+    const tile = this.vram[VRAM.TILEMAP + idx], at = this.vram[VRAM.ATRIBUTOS + idx];
+    let px = wx & 7, py = wy & 7;
+    if (at & 0x40) px = 7 - px;
+    if (at & 0x80) py = 7 - py;
+    const pa = VRAM.PADROES_FUNDO + tile * 16 + py, bit = 7 - px;
+    const c = ((this.vram[pa] >> bit) & 1) | (((this.vram[pa + 8] >> bit) & 1) << 1);
+    return c ? this.vram[VRAM.PALETA + (at & 3) * 4 + c] : -1;
+  }
+
+  /** Desenha a linha y (0–239) no buffer RGBA. */
+  renderLine(y) {
+    const linha = this._linha || (this._linha = new Int16Array(256));
+    const opacoFundo = this._opaco || (this._opaco = new Uint8Array(256));
+    const dono = this._dono || (this._dono = new Int16Array(256));
+    const fundo = this.vram[VRAM.PALETA];
+    linha.fill(fundo); opacoFundo.fill(0);
+
+    // 1) camada bitmap (índice 0 = transparente)
+    if (this.mask & 0x01) {
+      const base = y * 256;
+      for (let x = 0; x < 256; x++) { const c = this.bitmap[base + x]; if (c) linha[x] = c; }
+    }
+    // 2) fundo de tiles com scroll (linhas acima de SPLIT_Y não rolam)
+    if (this.mask & 0x02) {
+      const fixo = this.splitY && y < this.splitY;
+      const sx = fixo ? 0 : this.scrollX, sy = fixo ? 0 : this.scrollY;
+      const wy = (y + sy) % MUNDO_A;
+      for (let x = 0; x < 256; x++) {
+        const c = this.pixelFundo((x + sx) % MUNDO_L, wy);
+        if (c >= 0) { linha[x] = c; opacoFundo[x] = 1; }
+      }
+    }
+    // 3) sprites: avaliação da linha (máx. 16), menor índice tem prioridade
+    if (this.mask & 0x04) {
+      const alt = this.sprites8x16 ? 16 : 8;
+      dono.fill(-1);
+      let n = 0;
+      for (let s = 0; s < 64; s++) {
+        const o = s * 4, sy = this.oam[o];
+        if (sy >= 240 || y < sy || y >= sy + alt) continue;
+        if (++n > 16) { this.overflow = 1; break; }
+        const tile = this.oam[o + 1], at = this.oam[o + 2], sx = this.oam[o + 3];
+        let py = y - sy;
+        if (at & 0x80) py = alt - 1 - py;
+        const t = alt === 16 ? (tile & 0xFE) + (py >> 3) : tile;
+        const pa = VRAM.PADROES_SPRITE + t * 16 + (py & 7);
+        const p0 = this.vram[pa], p1 = this.vram[pa + 8];
+        for (let i = 0; i < 8; i++) {
+          const x = sx + i;
+          if (x > 255) break;
+          const bit = (at & 0x40) ? i : 7 - i;
+          const c = ((p0 >> bit) & 1) | (((p1 >> bit) & 1) << 1);
+          if (!c) continue;
+          if (dono[x] >= 0) {                  // dois sprites opacos no mesmo pixel
+            if (!this.colisao) { this.colisao = 1; this.colA = dono[x]; this.colB = s; }
+            continue;                          // o de menor índice permanece
+          }
+          dono[x] = s;
+          if (s === 0 && opacoFundo[x]) this.sprite0 = 1;
+          if ((at & 0x20) && opacoFundo[x]) continue;   // atrás do fundo
+          linha[x] = this.vram[VRAM.PALETA + 0x10 + (at & 3) * 4 + c];
+        }
+      }
+    }
+    // 4) saída RGBA
+    let k = y * 1024;
+    for (let x = 0; x < 256; x++) {
+      const c = linha[x] * 3;
+      this.frame[k] = PALETA_MESTRA[c]; this.frame[k + 1] = PALETA_MESTRA[c + 1];
+      this.frame[k + 2] = PALETA_MESTRA[c + 2]; this.frame[k + 3] = 255;
+      k += 4;
+    }
+  }
+
+  /** Redesenha o quadro inteiro com o estado atual (usado após HLT e no modo passo a passo). */
+  renderFrame() {
+    const salvo = [this.sprite0, this.overflow, this.colisao, this.colA, this.colB];
+    for (let y = 0; y < 240; y++) this.renderLine(y);
+    [this.sprite0, this.overflow, this.colisao, this.colA, this.colB] = salvo;
+  }
+}
+
+
+// ===== src/core/apu.js =====
+// =============================================================================
+// Wakatta8bits — Wakatta APU (unidade de processamento de áudio)
+// Desenvolvido por Prof. Dr. Eduardo Wenzel Brião.
+//
+// Quatro canais inspirados no NES (ADR-007): Pulse 1, Pulse 2, Triangle, Noise.
+// O núcleo GERA AMOSTRAS em JavaScript puro (determinístico e testável);
+// o navegador apenas toca o buffer (src/platform/plataforma.js).
+//
+// Registradores de cada canal (base: P1=$6040, P2=$6048, TRI=$6050, NOISE=$6058):
+//   +0 CTRL     bits 0–3 volume · bit 4 envelope (decai) · bit 5 ruído curto
+//               bits 6–7 ciclo de trabalho do pulse (0=12,5% 1=25% 2=50% 3=75%)
+//   +1 FREQ_LO  frequência em Hz (16 bits) — melhoria didática: o NES usa período
+//   +2 FREQ_HI
+//   +3 LENGTH   duração em quadros (0 = infinita)
+//   +4 ENV_RATE quadros por degrau do envelope (0 trata como 1)
+//   +5 SWEEP    variação de frequência por quadro, em Hz, com sinal (−128..127)
+//   +6 TRIGGER  escrever qualquer valor inicia a nota
+//   +7 STATUS   leitura: 1 se o canal está tocando
+// $6060 ENABLE (bits 0–3 habilitam os canais) · $6061 MASTER (volume geral 0–15)
+// =============================================================================
+
+const NOMES_CANAIS = ['Pulse 1', 'Pulse 2', 'Triangle', 'Noise'];
+const DUTY = [0.125, 0.25, 0.5, 0.75];
+
+class Canal {
+  constructor(tipo) { this.tipo = tipo; this.reset(); }
+  reset() {
+    this.ctrl = 0; this.freq = 0; this.length = 0; this.envRate = 0; this.sweep = 0;
+    this.ativo = false; this.vol = 0; this.contLen = 0; this.contEnv = 0;
+    this.fase = 0; this.lfsr = 1; this.acumRuido = 0;
+  }
+  disparar() {
+    this.ativo = true;
+    this.vol = this.ctrl & 0x0F;
+    this.contLen = this.length;
+    this.contEnv = this.envRate || 1;
+    this.fase = 0;
+  }
+  /** Atualização de quadro (60 Hz): duração, envelope e sweep. */
+  tickQuadro() {
+    if (!this.ativo) return;
+    if (this.length) { if (--this.contLen <= 0) { this.ativo = false; return; } }
+    if (this.ctrl & 0x10) {
+      if (--this.contEnv <= 0) { this.contEnv = this.envRate || 1; if (this.vol > 0) this.vol--; }
+    }
+    if (this.sweep && this.tipo !== 'noise') {
+      const s = this.sweep < 128 ? this.sweep : this.sweep - 256;
+      this.freq = Math.max(0, Math.min(65535, this.freq + s));
+      if (this.freq < 20 || this.freq > 20000) this.ativo = false;
+    }
+  }
+}
+
+class APU {
+  constructor(taxa = 44100) {
+    this.taxa = taxa;
+    this.canais = [new Canal('pulse'), new Canal('pulse'), new Canal('triangle'), new Canal('noise')];
+    this.reset();
+  }
+  reset() { for (const c of this.canais) c.reset(); this.enable = 0x0F; this.master = 12; }
+
+  read(r) {
+    if (r === 0x20) return this.enable;
+    if (r === 0x21) return this.master;
+    const n = r >> 3, c = this.canais[n];
+    if (!c) return 0;
+    switch (r & 7) {
+      case 0: return c.ctrl;
+      case 1: return c.freq & 0xFF;
+      case 2: return c.freq >> 8;
+      case 3: return c.length;
+      case 4: return c.envRate;
+      case 5: return c.sweep;
+      case 7: return c.ativo ? 1 : 0;
+    }
+    return 0;
+  }
+
+  write(r, v) {
+    if (r === 0x20) { this.enable = v & 0x0F; return; }
+    if (r === 0x21) { this.master = v & 0x0F; return; }
+    const n = r >> 3, c = this.canais[n];
+    if (!c) return;
+    switch (r & 7) {
+      case 0: c.ctrl = v; if (!(v & 0x10)) c.vol = v & 0x0F; break;
+      case 1: c.freq = (c.freq & 0xFF00) | v; break;
+      case 2: c.freq = (c.freq & 0x00FF) | (v << 8); break;
+      case 3: c.length = v; break;
+      case 4: c.envRate = v; break;
+      case 5: c.sweep = v; break;
+      case 6: c.disparar(); break;
+    }
+  }
+
+  tickQuadro() { for (const c of this.canais) c.tickQuadro(); }
+
+  /** Gera n amostras (−1..1) com o estado atual dos registradores. */
+  gerar(n, saida = new Float32Array(n)) {
+    const dt = 1 / this.taxa, ganhoGeral = (this.master / 15) * 0.22;
+    for (let i = 0; i < n; i++) saida[i] = 0;
+    this.canais.forEach((c, idx) => {
+      if (!c.ativo || !(this.enable & (1 << idx)) || c.vol === 0 || c.freq < 20) return;
+      const amp = (c.vol / 15) * ganhoGeral;
+      if (c.tipo === 'pulse') {
+        const duty = DUTY[c.ctrl >> 6];
+        for (let i = 0; i < n; i++) {
+          saida[i] += (c.fase < duty ? amp : -amp);
+          c.fase += c.freq * dt; if (c.fase >= 1) c.fase -= Math.floor(c.fase);
+        }
+      } else if (c.tipo === 'triangle') {
+        for (let i = 0; i < n; i++) {
+          const t = c.fase < 0.5 ? c.fase * 4 - 1 : 3 - c.fase * 4;
+          saida[i] += t * amp;
+          c.fase += c.freq * dt; if (c.fase >= 1) c.fase -= Math.floor(c.fase);
+        }
+      } else {
+        // Ruído: registrador de deslocamento (LFSR) de 15 bits relógio = freq Hz.
+        const curto = (c.ctrl & 0x20) !== 0;
+        for (let i = 0; i < n; i++) {
+          c.acumRuido += c.freq * dt;
+          while (c.acumRuido >= 1) {
+            c.acumRuido -= 1;
+            const b = (c.lfsr & 1) ^ ((c.lfsr >> (curto ? 6 : 1)) & 1);
+            c.lfsr = (c.lfsr >> 1) | (b << 14);
+          }
+          saida[i] += (c.lfsr & 1) ? -amp : amp;
+        }
+      }
+    });
+    return saida;
+  }
+}
+
+
+// ===== src/core/cpu.js =====
+// =============================================================================
+// Wakatta8bits — CPU de 8 bits
+// Desenvolvido por Prof. Dr. Eduardo Wenzel Brião.
+//
+// Interpretador determinístico dirigido pela tabela única da ISA (isa.js).
+// A CPU não conhece periféricos: lê e escreve apenas pelo barramento (bus),
+// que é a Machine. Registradores: A, X, Y (8 bits), PC (16), SP (8), P (flags).
+// =============================================================================
+
+const FC = FLAGS.C, FZ = FLAGS.Z, FI = FLAGS.I, FV = FLAGS.V, FN = FLAGS.N;
+const MASCARA_P = FN | FV | FI | FZ | FC;
+
+class CPU {
+  /** @param bus objeto com read(endereco) e write(endereco, valor) */
+  constructor(bus) {
+    this.bus = bus;
+    this.cycles = 0;
+    this.instructions = 0;
+    this.reset();
+  }
+
+  /** Reinicia registradores e lê o vetor de RESET. Não apaga a memória (corrige C-03). */
+  reset() {
+    this.A = 0; this.X = 0; this.Y = 0;
+    this.SP = 0xFF;
+    this.P = FI;
+    this.halted = false;
+    this.waiting = false;
+    this.nmiPending = false;
+    this.irqLine = false;
+    this.stop = null;          // motivo da última parada: {tipo, msg}
+    this.cycles = 0;
+    this.instructions = 0;
+    this.PC = this.read16(0xFFFC);
+  }
+
+  // ---------------------------------------------------------------- memória
+  read(a) { return this.bus.read(a & 0xFFFF); }
+  write(a, v) { this.bus.write(a & 0xFFFF, v & 0xFF); }
+  read16(a) { return this.read(a) | (this.read((a + 1) & 0xFFFF) << 8); }
+
+  // ---------------------------------------------------------------- pilha
+  push(v) {
+    if (this.SP === 0x00) this.falha('Estouro de pilha: SP chegou a $00 e a próxima escrita sobrescreveria $01FF.');
+    this.bus.write(0x0100 | this.SP, v & 0xFF);
+    this.SP = (this.SP - 1) & 0xFF;
+  }
+  pull() {
+    if (this.SP === 0xFF) { this.falha('Pilha vazia: desempilhamento com SP=$FF (RTS/PLA sem PHA/JSR correspondente?).'); return 0; }
+    this.SP = (this.SP + 1) & 0xFF;
+    return this.bus.read(0x0100 | this.SP);
+  }
+
+  // ---------------------------------------------------------------- flags
+  flag(f) { return (this.P & f) !== 0 ? 1 : 0; }
+  setFlag(f, on) { this.P = on ? (this.P | f) : (this.P & ~f); }
+  setNZ(v) {
+    this.P = (this.P & ~(FN | FZ)) | (v & 0x80) | (v === 0 ? FZ : 0);
+    return v;
+  }
+
+  /** Erro de execução: para a CPU com mensagem didática. */
+  falha(msg) {
+    if (this.halted) return;
+    this.halted = true;
+    this.stop = { tipo: 'erro', msg };
+  }
+
+  /** Entrada em interrupção: empilha PC (alto, baixo) e P; I ← 1; salta pelo vetor. */
+  interromper(vetor) {
+    this.push(this.PC >> 8);
+    this.push(this.PC & 0xFF);
+    this.push(this.P & MASCARA_P);
+    this.P |= FI;
+    this.PC = this.read16(vetor);
+    this.waiting = false;
+    this.cycles += CICLOS_INTERRUPCAO;
+    return CICLOS_INTERRUPCAO;
+  }
+
+  /** Calcula o endereço efetivo do operando. -1 = acumulador. */
+  enderecoEfetivo(e, pc) {
+    switch (e.mode) {
+      case 'imp': return 0;
+      case 'acc': return -1;
+      case 'imm': return (pc + 1) & 0xFFFF;
+      case 'zp': return this.read(pc + 1);
+      case 'zpx': return (this.read(pc + 1) + this.X) & 0xFF;
+      case 'zpy': return (this.read(pc + 1) + this.Y) & 0xFF;
+      case 'abs': return this.read16(pc + 1);
+      case 'absx': return (this.read16(pc + 1) + this.X) & 0xFFFF;
+      case 'absy': return (this.read16(pc + 1) + this.Y) & 0xFFFF;
+      case 'ind': return this.read16(this.read16(pc + 1));
+      case 'izx': {
+        const z = (this.read(pc + 1) + this.X) & 0xFF;
+        return this.read(z) | (this.read((z + 1) & 0xFF) << 8);
+      }
+      case 'izy': {
+        const z = this.read(pc + 1);
+        return ((this.read(z) | (this.read((z + 1) & 0xFF) << 8)) + this.Y) & 0xFFFF;
+      }
+      case 'rel': {
+        const d = this.read(pc + 1);
+        return (pc + 2 + (d < 128 ? d : d - 256)) & 0xFFFF;
+      }
+      case 'sr': return 0x0100 | ((this.SP + this.read(pc + 1)) & 0xFF);
+    }
+    return 0;
+  }
+
+  /**
+   * Executa uma instrução (ou atende uma interrupção pendente).
+   * Retorna os ciclos gastos (0 se parada ou dormindo).
+   */
+  step() {
+    if (this.halted) return 0;
+    if (this.nmiPending) { this.nmiPending = false; return this.interromper(0xFFFA); }
+    if (this.irqLine && !(this.P & FI)) return this.interromper(0xFFFE);
+    if (this.waiting) return 0;
+
+    const pc = this.PC;
+    const op = this.read(pc);
+    const e = OPCODES[op];
+    if (!e) {
+      this.falha(`Opcode inválido $${hex(op)} em $${hex(pc, 4)}.`);
+      return 0;
+    }
+    const ea = this.enderecoEfetivo(e, pc);
+    this.PC = (pc + e.size) & 0xFFFF;
+    const extra = EXEC[e.m](this, ea, e.mode) || 0;
+    const c = e.cycles + extra;
+    this.cycles += c;
+    this.instructions++;
+    return c;
+  }
+
+  /** Estado resumido (para depurador e testes). */
+  estado() {
+    return { A: this.A, X: this.X, Y: this.Y, SP: this.SP, PC: this.PC, P: this.P,
+      N: this.flag(FN), V: this.flag(FV), I: this.flag(FI), Z: this.flag(FZ), C: this.flag(FC),
+      cycles: this.cycles, instructions: this.instructions, halted: this.halted, waiting: this.waiting };
+  }
+}
+
+// ----------------------------------------------------------------- semântica
+function lerOperando(c, ea) { return ea === -1 ? c.A : c.read(ea); }
+
+function somar(c, m) {
+  const a = c.A, r = a + m + (c.P & FC);
+  c.setFlag(FC, r > 0xFF);
+  c.setFlag(FV, (~(a ^ m) & (a ^ r) & 0x80) !== 0);
+  c.A = c.setNZ(r & 0xFF);
+}
+function comparar(c, reg, m) {
+  c.setFlag(FC, reg >= m);
+  c.setNZ((reg - m) & 0xFF);
+}
+/** Leitura-modificação-escrita na memória ou no acumulador. */
+function rmw(c, ea, f) {
+  if (ea === -1) { c.A = c.setNZ(f(c.A) & 0xFF); return; }
+  const v = c.setNZ(f(c.read(ea)) & 0xFF);
+  c.write(ea, v);
+}
+function desviar(c, cond, ea) {
+  if (!cond) return 0;
+  c.PC = ea;
+  return CICLOS_DESVIO_TOMADO;
+}
+
+/** Tabela de execução: uma função por mnemônico. Retorno = ciclos extras. */
+const EXEC = {
+  BRK(c) { c.stop = { tipo: 'brk', msg: `BRK em $${hex((c.PC - 1) & 0xFFFF, 4)}` }; },
+  NOP() {},
+  HLT(c) { c.halted = true; c.stop = { tipo: 'hlt', msg: 'Programa encerrado (HLT).' }; },
+  WAI(c) { c.waiting = true; },
+
+  LDA(c, ea) { c.A = c.setNZ(c.read(ea)); },
+  LDX(c, ea) { c.X = c.setNZ(c.read(ea)); },
+  LDY(c, ea) { c.Y = c.setNZ(c.read(ea)); },
+  STA(c, ea) { c.write(ea, c.A); },
+  STX(c, ea) { c.write(ea, c.X); },
+  STY(c, ea) { c.write(ea, c.Y); },
+  STZ(c, ea) { c.write(ea, 0); },
+
+  TAX(c) { c.X = c.setNZ(c.A); },
+  TAY(c) { c.Y = c.setNZ(c.A); },
+  TXA(c) { c.A = c.setNZ(c.X); },
+  TYA(c) { c.A = c.setNZ(c.Y); },
+  TSX(c) { c.X = c.setNZ(c.SP); },
+  TXS(c) { c.SP = c.X; },
+
+  PHA(c) { c.push(c.A); },
+  PHP(c) { c.push(c.P & MASCARA_P); },
+  PHX(c) { c.push(c.X); },
+  PHY(c) { c.push(c.Y); },
+  PLA(c) { c.A = c.setNZ(c.pull()); },
+  PLP(c) { c.P = c.pull() & MASCARA_P; },
+  PLX(c) { c.X = c.setNZ(c.pull()); },
+  PLY(c) { c.Y = c.setNZ(c.pull()); },
+
+  ADD(c, ea) { c.P &= ~FC; somar(c, c.read(ea)); },
+  ADC(c, ea) { somar(c, c.read(ea)); },
+  SUB(c, ea) { c.P |= FC; somar(c, c.read(ea) ^ 0xFF); },
+  SBC(c, ea) { somar(c, c.read(ea) ^ 0xFF); },
+
+  AND(c, ea) { c.A = c.setNZ(c.A & c.read(ea)); },
+  ORA(c, ea) { c.A = c.setNZ(c.A | c.read(ea)); },
+  EOR(c, ea) { c.A = c.setNZ(c.A ^ c.read(ea)); },
+  BIT(c, ea, mode) {
+    const m = c.read(ea);
+    c.setFlag(FZ, (c.A & m) === 0);
+    if (mode !== 'imm') { c.setFlag(FN, m & 0x80); c.setFlag(FV, m & 0x40); }
+  },
+
+  CMP(c, ea) { comparar(c, c.A, c.read(ea)); },
+  CPX(c, ea) { comparar(c, c.X, c.read(ea)); },
+  CPY(c, ea) { comparar(c, c.Y, c.read(ea)); },
+
+  INC(c, ea) { rmw(c, ea, v => v + 1); },
+  DEC(c, ea) { rmw(c, ea, v => v - 1); },
+  INX(c) { c.X = c.setNZ((c.X + 1) & 0xFF); },
+  INY(c) { c.Y = c.setNZ((c.Y + 1) & 0xFF); },
+  DEX(c) { c.X = c.setNZ((c.X - 1) & 0xFF); },
+  DEY(c) { c.Y = c.setNZ((c.Y - 1) & 0xFF); },
+
+  ASL(c, ea) { const v = lerOperando(c, ea); c.setFlag(FC, v & 0x80); rmw(c, ea, x => x << 1); },
+  LSR(c, ea) { const v = lerOperando(c, ea); c.setFlag(FC, v & 0x01); rmw(c, ea, x => x >> 1); },
+  ROL(c, ea) { const v = lerOperando(c, ea), ci = c.P & FC; c.setFlag(FC, v & 0x80); rmw(c, ea, x => (x << 1) | ci); },
+  ROR(c, ea) { const v = lerOperando(c, ea), ci = c.P & FC; c.setFlag(FC, v & 0x01); rmw(c, ea, x => (x >> 1) | (ci << 7)); },
+
+  JMP(c, ea) { c.PC = ea; },
+  JSR(c, ea) { c.push(c.PC >> 8); c.push(c.PC & 0xFF); c.PC = ea; },
+  RTS(c) { const lo = c.pull(), hi = c.pull(); if (!c.halted) c.PC = lo | (hi << 8); },
+  RTI(c) { c.P = c.pull() & MASCARA_P; const lo = c.pull(), hi = c.pull(); if (!c.halted) c.PC = lo | (hi << 8); },
+
+  BEQ(c, ea) { return desviar(c, c.P & FZ, ea); },
+  BNE(c, ea) { return desviar(c, !(c.P & FZ), ea); },
+  BCS(c, ea) { return desviar(c, c.P & FC, ea); },
+  BCC(c, ea) { return desviar(c, !(c.P & FC), ea); },
+  BMI(c, ea) { return desviar(c, c.P & FN, ea); },
+  BPL(c, ea) { return desviar(c, !(c.P & FN), ea); },
+  BVS(c, ea) { return desviar(c, c.P & FV, ea); },
+  BVC(c, ea) { return desviar(c, !(c.P & FV), ea); },
+  BRA(c, ea) { return desviar(c, true, ea); },
+
+  CLC(c) { c.P &= ~FC; },
+  SEC(c) { c.P |= FC; },
+  CLI(c) { c.P &= ~FI; },
+  SEI(c) { c.P |= FI; },
+  CLV(c) { c.P &= ~FV; },
+};
+
+
+// ===== src/core/machine.js =====
+// =============================================================================
+// Wakatta8bits — Máquina: barramento, mapa de memória e temporização
+// Desenvolvido por Prof. Dr. Eduardo Wenzel Brião.
+//
+// A Machine é o BARRAMENTO da CPU: decodifica cada endereço (ADR-005) e o
+// encaminha à RAM, à ROM ou ao registrador do dispositivo de E/S correto.
+// Também orquestra o tempo (ADR-004): 262 linhas × 114 ciclos por quadro;
+// linhas 0–239 visíveis, VBlank a partir da linha 241, 60 quadros/s.
+// Tudo é determinístico: mesmas entradas → mesmos estados.
+// =============================================================================
+
+
+
+
+/** Dispositivo de entrada: dois controles + fila de caracteres do teclado. */
+class Entrada {
+  constructor() { this.reset(); }
+  reset() {
+    this.atual = [0, 0];      // estado que o hospedeiro informa a qualquer momento
+    this.quadro = [0, 0];     // estado amostrado no início do quadro
+    this.anterior = [0, 0];
+    this.fila = [];
+  }
+  /** Hospedeiro (IDE/testes) define os botões pressionados do controle n. */
+  definir(n, mascara) { this.atual[n] = mascara & 0xFF; }
+  digitar(ch) { if (this.fila.length < 32) this.fila.push(ch & 0xFF); }
+  /** Amostragem no início de cada quadro: calcula bordas pressionado/solto. */
+  amostrar() { this.anterior = this.quadro.slice(); this.quadro = this.atual.slice(); }
+  read(r) {
+    const n = r >= 3 ? 1 : 0, k = r % 3;
+    if (r === 6) return this.fila.length ? this.fila.shift() : 0;
+    if (r > 6) return 0;
+    if (k === 0) return this.quadro[n];
+    if (k === 1) return this.quadro[n] & ~this.anterior[n] & 0xFF;
+    return ~this.quadro[n] & this.anterior[n] & 0xFF;
+  }
+  write() {}
+}
+
+/** Dispositivo de sistema: contador de quadros, gerador aleatório e console. */
+class Sistema {
+  constructor(maq) { this.maq = maq; this.reset(); }
+  reset() { this.rng = 0xACE1; this.printLo = 0; }
+  proximoAleatorio() {
+    for (let i = 0; i < 8; i++) { const b = this.rng & 1; this.rng >>= 1; if (b) this.rng ^= 0xB400; }
+    return this.rng & 0xFF;
+  }
+  read(r) {
+    switch (r) {
+      case 0x00: return this.maq.quadro & 0xFF;
+      case 0x01: return (this.maq.quadro >> 8) & 0xFF;
+      case 0x02: return this.proximoAleatorio();
+    }
+    return 0;
+  }
+  write(r, v) {
+    switch (r) {
+      case 0x02: this.rng = (v << 8) | v | 1; break;
+      case 0x04: this.maq.emitirConsole(String.fromCharCode(v)); break;
+      case 0x05: this.maq.emitirConsole(String(v)); break;
+      case 0x06: this.printLo = v; break;
+      case 0x07: { let n = this.printLo | (v << 8); if (n > 32767) n -= 65536; this.maq.emitirConsole(String(n)); break; }
+    }
+  }
+}
+
+class Machine {
+  constructor() {
+    this.mem = new Uint8Array(65536);
+    this.ppu = new PPU();
+    this.apu = new APU();
+    this.entrada = new Entrada();
+    this.sistema = new Sistema(this);
+    this.programa = null;          // imagem carregada (segmentos)
+    this.breakpoints = new Set();
+    this.historico = new Uint16Array(256); this.histPos = 0; this.histN = 0;
+    this.saidaConsole = '';
+    this.avisos = [];
+    this.aoConsole = null;         // callback(texto)
+    this.aoAudio = null;           // callback(Float32Array) por quadro
+    this.rastrear = false;         // registra acessos ao barramento (modo passo)
+    this.rastro = [];
+    this.amostrasPorQuadro = Math.round(this.apu.taxa / TEMPO.QUADROS_POR_SEGUNDO);
+    this.cpu = new CPU(this);
+    this.reset();
+  }
+
+  // ------------------------------------------------------------- barramento
+  read(a) {
+    let v;
+    if (a < 0x6000 || a >= 0x8000) v = this.mem[a];
+    else if (a <= 0x60FF) v = this.lerES(a - 0x6000);
+    else v = 0;
+    if (this.rastrear) this.rastro.push({ a, v, w: false });
+    return v;
+  }
+  write(a, v) {
+    if (this.rastrear) this.rastro.push({ a, v, w: true });
+    if (a < 0x6000) { this.mem[a] = v; return; }
+    if (a <= 0x60FF) { this.escreverES(a - 0x6000, v); return; }
+    if (a >= 0x8000) this.avisar(`Escrita em ROM ignorada: $${hex(a, 4)} ← $${hex(v)} (PC=$${hex(this.cpu.PC, 4)}).`);
+    else this.avisar(`Escrita em região reservada ignorada: $${hex(a, 4)} (PC=$${hex(this.cpu.PC, 4)}).`);
+  }
+  lerES(r) {
+    if (r < 0x40) return this.ppu.read(r);
+    if (r < 0x80) return this.apu.read(r - 0x40);
+    if (r < 0x90) return this.entrada.read(r - 0x80);
+    return this.sistema.read(r - 0x90);
+  }
+  escreverES(r, v) {
+    if (r < 0x40) {
+      const pedido = this.ppu.write(r, v);
+      if (pedido) {                                  // OAM DMA: copia uma página e rouba 512 ciclos
+        const base = (pedido.dma & 0xFF) << 8;
+        this.ppu.dma(this.mem.subarray(base, base + 256));
+        this.cpu.cycles += 512;
+      }
+      return;
+    }
+    if (r < 0x80) return this.apu.write(r - 0x40, v);
+    if (r < 0x90) return this.entrada.write(r - 0x80, v);
+    return this.sistema.write(r - 0x90, v);
+  }
+  /**
+   * Leitura SEM efeitos colaterais (para depurador e painéis): não limpa o
+   * VBlank, não avança o gerador aleatório nem consome teclas.
+   */
+  espiar(a) {
+    a &= 0xFFFF;
+    if (a < 0x6000 || a >= 0x8000) return this.mem[a];
+    if (a > 0x60FF) return 0;
+    const r = a - 0x6000, p = this.ppu;
+    if (r === 0x02) return (p.vblank << 7) | (p.sprite0 << 6) | (p.overflow << 5) | (p.colisao << 4);
+    if (r === 0x0B) return p.vram[p.vaddr & 0x3FFF];
+    if (r === 0x86) return this.entrada.fila[0] || 0;
+    if (r === 0x92) return this.sistema.rng & 0xFF;
+    return this.lerES(r);
+  }
+  avisar(msg) { if (this.avisos.length < 50) this.avisos.push(msg); }
+  emitirConsole(txt) {
+    this.saidaConsole += txt;
+    if (this.saidaConsole.length > 20000) this.saidaConsole = this.saidaConsole.slice(-10000);
+    if (this.aoConsole) this.aoConsole(txt);
+  }
+
+  // ------------------------------------------------------------- carga e reset
+  /**
+   * Carrega um programa montado: { segments: [{origin, bytes}], entry? }.
+   * Se o programa não define o vetor de RESET, ele aponta para entry (ou $8000).
+   */
+  carregar(programa) {
+    this.programa = programa;
+    this.reset();
+  }
+
+  /** Reset: restaura a imagem do programa, reinicia dispositivos e CPU (o programa NÃO é apagado). */
+  reset() {
+    this.mem.fill(0);
+    let temReset = false;
+    if (this.programa) {
+      for (const s of this.programa.segments) {
+        this.mem.set(s.bytes, s.origin);
+        if (s.origin <= 0xFFFC && s.origin + s.bytes.length >= 0xFFFE) temReset = true;
+      }
+      if (!temReset) {
+        const e = this.programa.entry ?? 0x8000;
+        this.mem[0xFFFC] = e & 0xFF; this.mem[0xFFFD] = e >> 8;
+      }
+    }
+    this.ppu.reset(); this.apu.reset(); this.entrada.reset(); this.sistema.reset();
+    this.quadro = 0; this.linha = 0;
+    this.saidaConsole = ''; this.avisos = [];
+    this.histPos = 0; this.histN = 0;
+    this.cpu.reset();
+    this.proximaLinha = TEMPO.CICLOS_POR_LINHA;
+    this.pularBreakpoint = -1;
+  }
+
+  // ------------------------------------------------------------- tempo
+  /** Fecha a linha atual: desenha, inicia VBlank ou encerra o quadro. Retorna true no fim do quadro. */
+  fecharLinha() {
+    const y = this.linha;
+    if (y < TEMPO.LINHAS_VISIVEIS) this.ppu.renderLine(y);
+    else if (y === TEMPO.LINHA_VBLANK) {
+      this.ppu.inicioVBlank();
+      if (this.ppu.nmiHabilitado) this.cpu.nmiPending = true;
+      this.cpu.waiting = false;                      // WAI acorda no VBlank
+    }
+    this.linha++;
+    this.proximaLinha += TEMPO.CICLOS_POR_LINHA;
+    if (this.linha === TEMPO.LINHAS_POR_QUADRO) {
+      this.linha = 0;
+      this.ppu.fimQuadro();
+      if (this.aoAudio) this.aoAudio(this.apu.gerar(this.amostrasPorQuadro));
+      this.apu.tickQuadro();
+      this.quadro++;
+      this.entrada.amostrar();
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Executa uma instrução (ou deixa o tempo passar se a CPU dorme em WAI).
+   * Retorna {fimQuadro, parada} — parada: null | {tipo, msg}.
+   */
+  passo() {
+    const cpu = this.cpu;
+    if (cpu.halted) return { fimQuadro: false, parada: cpu.stop };
+    cpu.stop = null;
+    if (cpu.waiting && !cpu.nmiPending) cpu.cycles = Math.max(cpu.cycles, this.proximaLinha);
+    else {
+      if (!cpu.nmiPending) {
+        this.historico[this.histPos] = cpu.PC;
+        this.histPos = (this.histPos + 1) & 0xFF;
+        if (this.histN < 256) this.histN++;
+      }
+      cpu.step();
+    }
+    let fim = false;
+    while (cpu.cycles >= this.proximaLinha) if (this.fecharLinha()) fim = true;
+    return { fimQuadro: fim, parada: cpu.stop };
+  }
+
+  /**
+   * Executa até o fim do quadro atual ou até uma parada (HLT, BRK, erro, breakpoint).
+   * Retorna {tipo: 'quadro'|'hlt'|'brk'|'erro'|'breakpoint', msg?}.
+   */
+  executarQuadro() {
+    const cpu = this.cpu;
+    for (;;) {
+      if (cpu.halted) return cpu.stop || { tipo: 'hlt', msg: 'CPU parada.' };
+      if (this.breakpoints.size && !cpu.waiting && this.breakpoints.has(cpu.PC) && this.pularBreakpoint !== cpu.PC) {
+        this.pularBreakpoint = cpu.PC;
+        return { tipo: 'breakpoint', msg: `Breakpoint em $${hex(cpu.PC, 4)}.` };
+      }
+      this.pularBreakpoint = -1;
+      const r = this.passo();
+      if (r.parada) return r.parada;
+      if (r.fimQuadro) return { tipo: 'quadro' };
+    }
+  }
+
+  /** Executa n quadros (testes e modo sem interface). Para em qualquer parada. */
+  executarQuadros(n) {
+    let r = { tipo: 'quadro' };
+    for (let i = 0; i < n; i++) { r = this.executarQuadro(); if (r.tipo !== 'quadro') break; }
+    return r;
+  }
+
+  /** Últimos endereços executados (mais antigo → mais recente). */
+  ultimosPCs(n = 32) {
+    const out = [], k = Math.min(n, this.histN);
+    for (let i = k; i > 0; i--) out.push(this.historico[(this.histPos - i) & 0xFF]);
+    return out;
+  }
+}
+
+
+// ===== src/tools/assembler.js =====
+// =============================================================================
+// Wakatta8bits — Assembler (Wakatta Assembly → código de máquina)
+// Desenvolvido por Prof. Dr. Eduardo Wenzel Brião.
+//
+// Duas passagens sobre a MESMA representação de cada linha (corrige A-01/A-10):
+//   1ª passagem: analisa as linhas, define rótulos e decide modo/tamanho;
+//   2ª passagem: avalia expressões e emite bytes pela tabela única da ISA.
+//
+// Sintaxe resumida:
+//   rotulo:            define rótulo (sensível a maiúsculas)
+//   @laco:             rótulo local (válido até o próximo rótulo global)
+//   NOME = expr        constante (também: .EQU NOME, expr)
+//   LDA #<tabela+1     operandos com expressões: + - * / % & | ^ << >> ~ < > ( )
+//   ; ou //            comentário
+// Diretivas: .ORG .BYTE .WORD .TEXT .ASCIIZ .RES .ALIGN .EQU .LINE
+// Literais: 42  $2A  0x2A  %101010  0b101010  'A'   ("textos" em .BYTE/.TEXT)
+// =============================================================================
+
+class ErroMontagem extends Error {
+  constructor(erros) {
+    super(erros.map(e => `Linha ${e.linha}, coluna ${e.coluna}: ${e.msg}`).join('\n'));
+    this.name = 'ErroMontagem';
+    this.erros = erros;
+  }
+}
+
+// ------------------------------------------------------------------ lexer
+const RE_TOKEN = /\s*(?:(\$[0-9A-Fa-f]+|0[xX][0-9A-Fa-f]+|%[01]+|0[bB][01]+|\d+)|('(?:\\.|[^'\\])')|("(?:\\.|[^"\\])*")|([A-Za-z_.@][\w.@]*)|(<<|>>|[-+*/%&|^~<>()#,:=\[\]]))/y;
+
+function escapar(s) {
+  return s.replace(/\\(n|t|0|\\|"|')/g, (_, c) => ({ n: '\n', t: '\t', 0: '\0', '\\': '\\', '"': '"', "'": "'" })[c]);
+}
+
+/** Divide uma linha em tokens; retorna {tokens, erro}. Comentários são removidos aqui. */
+function tokenizar(linha) {
+  const tokens = [];
+  let p = 0;
+  while (p < linha.length) {
+    const resto = linha.slice(p);
+    if (/^\s*$/.test(resto)) break;
+    if (/^\s*(;|\/\/)/.test(resto)) break;
+    RE_TOKEN.lastIndex = p;
+    const m = RE_TOKEN.exec(linha);
+    if (!m) {
+      const col = p + resto.search(/\S/) + 1;
+      return { tokens, erro: { coluna: col, msg: `Caractere inesperado: "${linha[col - 1]}"` } };
+    }
+    const col = m.index + m[0].search(/\S/) + 1;
+    if (m[1] !== undefined) {
+      let t = m[1], v;
+      if (t[0] === '$') v = parseInt(t.slice(1), 16);
+      else if (t[0] === '%') v = parseInt(t.slice(1), 2);
+      else if (/^0[xX]/.test(t)) v = parseInt(t.slice(2), 16);
+      else if (/^0[bB]/.test(t)) v = parseInt(t.slice(2), 2);
+      else v = parseInt(t, 10);
+      tokens.push({ k: 'num', v, col, txt: t });
+    } else if (m[2] !== undefined) tokens.push({ k: 'num', v: escapar(m[2].slice(1, -1)).charCodeAt(0), col, txt: m[2] });
+    else if (m[3] !== undefined) tokens.push({ k: 'str', v: escapar(m[3].slice(1, -1)), col });
+    else if (m[4] !== undefined) tokens.push({ k: 'id', v: m[4], col });
+    else tokens.push({ k: 'op', v: m[5], col });
+    p = RE_TOKEN.lastIndex;
+  }
+  return { tokens };
+}
+
+// ------------------------------------------------------------------ expressões
+class Indefinido extends Error { constructor(nome) { super(nome); this.nome = nome; } }
+
+/**
+ * Avaliador de expressões por descida recursiva.
+ * prioridade (menor → maior): |  ^  &  << >>  + -  * / %  unários (- ~ < >)
+ */
+function avaliar(tokens, inicio, fim, ctx) {
+  let p = inicio;
+  const ver = () => (p < fim ? tokens[p] : null);
+  const ehOp = (v) => { const t = ver(); return t && t.k === 'op' && t.v === v; };
+  const erro = (msg, t = ver()) => { const e = new Error(msg); e.coluna = t ? t.col : (tokens[fim - 1]?.col ?? 1); throw e; };
+
+  function primario() {
+    const t = ver();
+    if (!t) erro('Expressão incompleta.');
+    if (t.k === 'num') { p++; return t.v; }
+    if (t.k === 'id') { p++; return ctx.simbolo(t.v, t); }
+    if (t.k === 'op') {
+      if (t.v === '(' || t.v === '[') {
+        p++; const v = ou(); const fecha = t.v === '(' ? ')' : ']';
+        if (!ehOp(fecha)) erro(`Esperado "${fecha}".`);
+        p++; return v;
+      }
+      if (t.v === '-') { p++; return -primario(); }
+      if (t.v === '+') { p++; return primario(); }
+      if (t.v === '~') { p++; return ~primario() & 0xFFFF; }
+      if (t.v === '<') { p++; return primario() & 0xFF; }          // byte baixo
+      if (t.v === '>') { p++; return (primario() >> 8) & 0xFF; }   // byte alto
+      if (t.v === '*') { p++; return ctx.pc; }                     // endereço atual
+    }
+    if (t.k === 'str' && t.v.length === 1) { p++; return t.v.charCodeAt(0); }
+    erro(`Operando inesperado: "${t.v}"`);
+  }
+  function mult() {
+    let v = primario();
+    while (ehOp('*') || ehOp('/') || ehOp('%')) {
+      const o = tokens[p++].v, d = primario();
+      if (o !== '*' && d === 0) erro('Divisão por zero na expressão.');
+      v = o === '*' ? v * d : o === '/' ? Math.trunc(v / d) : v % d;
+    }
+    return v;
+  }
+  function soma() { let v = mult(); while (ehOp('+') || ehOp('-')) { const o = tokens[p++].v; const d = mult(); v = o === '+' ? v + d : v - d; } return v; }
+  function desloc() { let v = soma(); while (ehOp('<<') || ehOp('>>')) { const o = tokens[p++].v; const d = soma(); v = o === '<<' ? v << d : v >> d; } return v; }
+  function e_() { let v = desloc(); while (ehOp('&')) { p++; v &= desloc(); } return v; }
+  function xou() { let v = e_(); while (ehOp('^')) { p++; v ^= e_(); } return v; }
+  function ou() { let v = xou(); while (ehOp('|')) { p++; v |= xou(); } return v; }
+
+  const v = ou();
+  if (p !== fim) erro(`Símbolo inesperado na expressão: "${tokens[p].v}"`, tokens[p]);
+  return v;
+}
+
+// ------------------------------------------------------------------ montagem
+const RAMIFICACOES = new Set(['BEQ', 'BNE', 'BCS', 'BCC', 'BMI', 'BPL', 'BVS', 'BVC', 'BRA']);
+
+/**
+ * Monta um programa.
+ * @param {string} fonte
+ * @param {object} [op] { origem=$8000, predefinidos=REG }
+ * @returns {{segments, symbols, lineMap, cLineMap, listing, entry, size}}
+ * @throws {ErroMontagem} com a lista de todos os erros encontrados
+ */
+function montar(fonte, op = {}) {
+  const origem = op.origem ?? 0x8000;
+  const predef = op.predefinidos ?? REG;
+  const linhas = fonte.split(/\r?\n/);
+  const erros = [];
+  const simbolos = Object.create(null);       // definidos pelo programa
+  const stmts = [];
+
+  const registrarErro = (linha, coluna, msg) => erros.push({ linha, coluna: coluna || 1, msg });
+
+  // ---------------- análise (uma única vez por linha)
+  let escopo = '';
+  linhas.forEach((texto, i) => {
+    const nl = i + 1;
+    const { tokens, erro } = tokenizar(texto);
+    if (erro) { registrarErro(nl, erro.coluna, erro.msg); return; }
+    let t = tokens, k = 0;
+    const st = { linha: nl, texto, rotulos: [] };
+    // rótulos "nome:"
+    while (k + 1 < t.length && t[k].k === 'id' && t[k + 1].k === 'op' && t[k + 1].v === ':') {
+      let nome = t[k].v;
+      if (nome[0] === '@') nome = escopo + nome; else escopo = nome;
+      st.rotulos.push({ nome, col: t[k].col });
+      k += 2;
+    }
+    st.escopo = escopo;
+    t = t.slice(k);
+    if (!t.length) { stmts.push(st); return; }
+    // constante "NOME = expr"
+    if (t.length >= 2 && t[0].k === 'id' && t[1].k === 'op' && t[1].v === '=') {
+      st.tipo = 'const'; st.nome = t[0].v; st.col = t[0].col; st.expr = t.slice(2);
+      if (!st.expr.length) registrarErro(nl, t[1].col, 'Falta o valor da constante.');
+      stmts.push(st); return;
+    }
+    const cab = t[0];
+    if (cab.k !== 'id') { registrarErro(nl, cab.col, `Esperada instrução ou diretiva, encontrado "${cab.v}".`); return; }
+    if (cab.v[0] === '.') {
+      st.tipo = 'dir'; st.dir = cab.v.toUpperCase(); st.col = cab.col; st.args = t.slice(1);
+      stmts.push(st); return;
+    }
+    let mn = cab.v.toUpperCase();
+    if (APELIDOS[mn]) mn = APELIDOS[mn];
+    if (!MNEMONICOS[mn]) { registrarErro(nl, cab.col, `Instrução desconhecida: "${cab.v}".`); return; }
+    st.tipo = 'ins'; st.mn = mn; st.col = cab.col; st.ops = t.slice(1);
+    stmts.push(st);
+  });
+
+  // ---------------- tabela de símbolos e resolução
+  const procurar = (nome, escopoAtual) => {
+    const n = nome[0] === '@' ? escopoAtual + nome : nome;
+    if (n in simbolos) return simbolos[n];
+    if (nome in predef) return predef[nome];
+    return undefined;
+  };
+  const ctxDe = (st, pc, estrito) => ({
+    pc,
+    simbolo(nome, tok) {
+      const v = procurar(nome, st.escopo);
+      if (v === undefined) {
+        if (!estrito) throw new Indefinido(nome);
+        const e = new Error(`Rótulo ou constante não definido: "${nome}".`); e.coluna = tok.col; throw e;
+      }
+      return v;
+    },
+  });
+  const tentar = (toks, st, pc) => {         // 1ª passagem: undefined se houver referência futura
+    try { return avaliar(toks, 0, toks.length, ctxDe(st, pc, false)); }
+    catch (e) { if (e instanceof Indefinido) return undefined; throw e; }
+  };
+  const valor = (toks, st, pc) => avaliar(toks, 0, toks.length, ctxDe(st, pc, true));
+
+  /** Separa a lista de argumentos por vírgulas de nível 0. */
+  function separar(toks) {
+    const partes = []; let atual = [], prof = 0;
+    for (const t of toks) {
+      if (t.k === 'op' && (t.v === '(' || t.v === '[')) prof++;
+      if (t.k === 'op' && (t.v === ')' || t.v === ']')) prof--;
+      if (t.k === 'op' && t.v === ',' && prof === 0) { partes.push(atual); atual = []; } else atual.push(t);
+    }
+    if (atual.length || partes.length) partes.push(atual);
+    return partes;
+  }
+
+  /** Classifica o operando: {modo, expr} (modo ainda pode ser 'mem' = zp ou abs). */
+  function classificar(st) {
+    const o = st.ops, ins = MNEMONICOS[st.mn], tem = m => ins.modes.includes(m);
+    const fimEh = (a, b) => o.length >= 2 && o[o.length - 2].k === 'op' && o[o.length - 2].v === a &&
+      o[o.length - 1].k === 'id' && o[o.length - 1].v.toUpperCase() === b;
+    if (!o.length) {
+      if (tem('imp')) return { modo: 'imp' };
+      if (tem('acc')) return { modo: 'acc' };
+      throw Object.assign(new Error(`${st.mn} exige operando.`), { coluna: st.col });
+    }
+    if (o.length === 1 && o[0].k === 'id' && o[0].v.toUpperCase() === 'A' && tem('acc')) return { modo: 'acc' };
+    if (RAMIFICACOES.has(st.mn)) return { modo: 'rel', expr: o };
+    if (o[0].k === 'op' && o[0].v === '#') return { modo: 'imm', expr: o.slice(1) };
+    if (o[0].k === 'op' && o[0].v === '(') {
+      // (expr,X)  (expr),Y  (expr)
+      const ult = o[o.length - 1];
+      if (ult.k === 'op' && ult.v === ')' && o.length >= 5 && o[o.length - 3].v === ',' && o[o.length - 2].k === 'id' && o[o.length - 2].v.toUpperCase() === 'X')
+        return { modo: 'izx', expr: o.slice(1, -3) };
+      if (fimEh(',', 'Y') && o[o.length - 3].k === 'op' && o[o.length - 3].v === ')')
+        return { modo: 'izy', expr: o.slice(1, -3) };
+      if (ult.k === 'op' && ult.v === ')' && parentesesExterno(o)) return { modo: 'ind', expr: o.slice(1, -1) };
+    }
+    if (fimEh(',', 'X')) return { modo: 'mx', expr: o.slice(0, -2) };
+    if (fimEh(',', 'Y')) return { modo: 'my', expr: o.slice(0, -2) };
+    if (fimEh(',', 'S')) return { modo: 'sr', expr: o.slice(0, -2) };
+    return { modo: 'mem', expr: o };
+  }
+  function parentesesExterno(o) {
+    let prof = 0;
+    for (let i = 0; i < o.length; i++) {
+      if (o[i].k === 'op' && o[i].v === '(') prof++;
+      if (o[i].k === 'op' && o[i].v === ')') { prof--; if (prof === 0 && i !== o.length - 1) return false; }
+    }
+    return true;
+  }
+
+  // ---------------- 1ª passagem
+  let pc = origem;
+  for (const st of stmts) {
+    st.pc = pc;
+    for (const r of st.rotulos) {
+      if (r.nome in simbolos) registrarErro(st.linha, r.col, `Rótulo duplicado: "${r.nome}".`);
+      else simbolos[r.nome] = pc;
+    }
+    try {
+      if (st.tipo === 'const') {
+        if (st.nome in simbolos) registrarErro(st.linha, st.col, `Constante duplicada: "${st.nome}".`);
+        const v = tentar(st.expr, st, pc);
+        if (v === undefined) registrarErro(st.linha, st.col, `A constante "${st.nome}" usa símbolo ainda não definido (defina antes de usar).`);
+        else simbolos[st.nome] = v;
+      } else if (st.tipo === 'dir') {
+        pc = primeiraPassagemDiretiva(st, pc);
+      } else if (st.tipo === 'ins') {
+        const c = classificar(st), ins = MNEMONICOS[st.mn], tem = m => ins.modes.includes(m);
+        let modo = c.modo;
+        if (modo === 'mem' || modo === 'mx' || modo === 'my') {
+          const v = tentar(c.expr, st, pc);
+          const zp = modo === 'mem' ? 'zp' : modo === 'mx' ? 'zpx' : 'zpy';
+          const ab = modo === 'mem' ? 'abs' : modo === 'mx' ? 'absx' : 'absy';
+          modo = (v !== undefined && v >= 0 && v <= 0xFF && tem(zp)) ? zp : (tem(ab) ? ab : zp);
+        }
+        if (!tem(modo)) {
+          registrarErro(st.linha, st.col, `${st.mn} não aceita o modo ${MODES[modo]?.nome ?? modo} (${MODES[modo]?.sintaxe ?? ''}). Modos válidos: ${ins.modes.map(m => MODES[m].sintaxe || '(nenhum)').join('  ')}.`);
+          st.tipo = 'ignorar';
+        } else {
+          st.modo = modo; st.expr = c.expr; pc += MODES[modo].size;
+        }
+      }
+    } catch (e) {
+      registrarErro(st.linha, e.coluna, e.message);
+      st.tipo = 'ignorar';
+    }
+    if (pc > 0x10000) { registrarErro(st.linha, 1, 'O programa ultrapassou o fim da memória ($FFFF).'); break; }
+  }
+
+  function primeiraPassagemDiretiva(st, pc) {
+    const a = separar(st.args);
+    switch (st.dir) {
+      case '.ORG': {
+        const v = tentar(st.args, st, pc);
+        if (v === undefined) throw Object.assign(new Error('.ORG não pode usar símbolo definido depois.'), { coluna: st.col });
+        if (v < 0 || v > 0xFFFF) throw Object.assign(new Error('.ORG fora de $0000–$FFFF.'), { coluna: st.col });
+        for (const r of st.rotulos) simbolos[r.nome] = v;
+        st.org = v; return v;
+      }
+      case '.BYTE': case '.TEXT': case '.ASCIIZ': {
+        let n = 0;
+        for (const parte of a) n += (parte.length === 1 && parte[0].k === 'str') ? parte[0].v.length : 1;
+        if (st.dir === '.ASCIIZ') n++;
+        return pc + n;
+      }
+      case '.WORD': return pc + 2 * a.length;
+      case '.RES': {
+        const v = tentar(a[0] || [], st, pc);
+        if (v === undefined || v < 0) throw Object.assign(new Error('.RES exige quantidade conhecida e não negativa.'), { coluna: st.col });
+        st.n = v; return pc + v;
+      }
+      case '.ALIGN': {
+        const v = tentar(st.args, st, pc);
+        if (!v || v < 1) throw Object.assign(new Error('.ALIGN exige valor positivo.'), { coluna: st.col });
+        st.n = (v - (pc % v)) % v; return pc + st.n;
+      }
+      case '.EQU': {
+        if (a.length !== 2 || a[0].length !== 1 || a[0][0].k !== 'id') throw Object.assign(new Error('Uso: .EQU NOME, expressão'), { coluna: st.col });
+        const v = tentar(a[1], st, pc);
+        if (v === undefined) throw Object.assign(new Error('.EQU usa símbolo ainda não definido.'), { coluna: st.col });
+        simbolos[a[0][0].v] = v; return pc;
+      }
+      case '.LINE': return pc;
+      default: throw Object.assign(new Error(`Diretiva desconhecida: ${st.dir}.`), { coluna: st.col });
+    }
+  }
+
+  // ---------------- 2ª passagem
+  const segmentos = [];
+  let seg = null;
+  const lineMap = Object.create(null), cLineMap = Object.create(null), listing = [];
+  let linhaC = 0;
+  const novoSegmento = (o) => { seg = { origin: o, bytes: [] }; segmentos.push(seg); };
+  novoSegmento(origem);
+
+  for (const st of stmts) {
+    const bytes = [];
+    const emit = (v) => bytes.push(v & 0xFF);
+    try {
+      if (st.tipo === 'dir') {
+        const a = separar(st.args);
+        switch (st.dir) {
+          case '.ORG': if (seg.bytes.length) novoSegmento(st.org); else seg.origin = st.org; break;
+          case '.BYTE': case '.TEXT': case '.ASCIIZ':
+            for (const parte of a) {
+              if (parte.length === 1 && parte[0].k === 'str') { for (const ch of parte[0].v) emit(ch.charCodeAt(0)); continue; }
+              const v = valor(parte, st, st.pc + bytes.length);
+              if (v < -128 || v > 255) throw Object.assign(new Error(`Valor ${v} não cabe em um byte (−128..255).`), { coluna: parte[0]?.col });
+              emit(v);
+            }
+            if (st.dir === '.ASCIIZ') emit(0);
+            break;
+          case '.WORD':
+            for (const parte of a) {
+              const v = valor(parte, st, st.pc + bytes.length);
+              if (v < -32768 || v > 0xFFFF) throw Object.assign(new Error(`Valor ${v} não cabe em 16 bits.`), { coluna: parte[0]?.col });
+              emit(v); emit(v >> 8);
+            }
+            break;
+          case '.RES': { const f = a[1] ? valor(a[1], st, st.pc) : 0; for (let i = 0; i < st.n; i++) emit(f); break; }
+          case '.ALIGN': for (let i = 0; i < st.n; i++) emit(0); break;
+          case '.LINE': linhaC = st.args.length ? valor(st.args, st, st.pc) : 0; break;
+        }
+      } else if (st.tipo === 'ins') {
+        emit(ENCODE[st.mn + ' ' + st.modo]);
+        const md = st.modo;
+        if (md === 'imm') {
+          const v = valor(st.expr, st, st.pc);
+          if (v < -128 || v > 255) throw Object.assign(new Error(`Imediato ${v} fora de −128..255. Use #<valor ou #>valor para bytes de 16 bits.`), { coluna: st.expr[0]?.col });
+          emit(v);
+        } else if (md === 'rel') {
+          const alvo = valor(st.expr, st, st.pc), d = alvo - (st.pc + 2);
+          if (d < -128 || d > 127) throw Object.assign(new Error(`Desvio para $${hex(alvo, 4)} fora do alcance (${d} bytes; limite −128..127). Use JMP.`), { coluna: st.expr[0]?.col });
+          emit(d);
+        } else if (MODES[md].size === 2 && md !== 'imp') {
+          const v = valor(st.expr, st, st.pc);
+          if (v < 0 || v > 255) throw Object.assign(new Error(`Endereço ${v < 0 ? v : '$' + hex(v, 4)} não cabe na página zero (modo ${MODES[md].sintaxe}).`), { coluna: st.expr[0]?.col });
+          emit(v);
+        } else if (MODES[md].size === 3) {
+          const v = valor(st.expr, st, st.pc);
+          if (v < 0 || v > 0xFFFF) throw Object.assign(new Error(`Endereço ${v} fora de $0000–$FFFF.`), { coluna: st.expr[0]?.col });
+          emit(v); emit(v >> 8);
+        }
+        lineMap[st.pc] = st.linha;
+        if (linhaC) cLineMap[st.pc] = linhaC;
+      }
+    } catch (e) {
+      registrarErro(st.linha, e.coluna, e.message);
+    }
+    if (st.tipo === 'ins' || st.tipo === 'dir') {
+      if (bytes.length) {
+        // garante continuidade do segmento atual
+        if (seg.origin + seg.bytes.length !== st.pc) novoSegmento(st.pc);
+        seg.bytes.push(...bytes);
+      }
+      listing.push({ linha: st.linha, pc: st.pc, bytes, texto: st.texto });
+    } else listing.push({ linha: st.linha, pc: st.pc, bytes: [], texto: st.texto });
+  }
+
+  const segments = segmentos.filter(s => s.bytes.length).map(s => ({ origin: s.origin, bytes: Uint8Array.from(s.bytes) }));
+  // sobreposição de segmentos
+  const ord = [...segments].sort((x, y) => x.origin - y.origin);
+  for (let i = 1; i < ord.length; i++) {
+    const a = ord[i - 1];
+    if (a.origin + a.bytes.length > ord[i].origin) registrarErro(1, 1, `Segmentos sobrepostos: $${hex(a.origin, 4)}–$${hex(a.origin + a.bytes.length - 1, 4)} e $${hex(ord[i].origin, 4)}.`);
+  }
+  if (erros.length) throw new ErroMontagem(erros.sort((x, y) => x.linha - y.linha));
+
+  const size = segments.reduce((s, x) => s + x.bytes.length, 0);
+  const entry = simbolos.inicio ?? simbolos.__start ?? (segments.find(s => s.origin >= 0x8000)?.origin ?? origem);
+  return { segments, symbols: { ...simbolos }, lineMap, cLineMap, listing, entry, size };
+}
+
+/** Texto da listagem: endereço, bytes e fonte. */
+function formatarListagem(listing) {
+  return listing.map(l => {
+    const b = l.bytes.slice(0, 6).map(x => hex(x)).join(' ') + (l.bytes.length > 6 ? ' …' : '');
+    return `${String(l.linha).padStart(4)}  ${l.bytes.length ? '$' + hex(l.pc, 4) : '     '}  ${b.padEnd(20)} ${l.texto}`;
+  }).join('\n');
+}
+
+
+// ===== src/tools/disasm.js =====
+// =============================================================================
+// Wakatta8bits — Desmontador (código de máquina → Wakatta Assembly)
+// Desenvolvido por Prof. Dr. Eduardo Wenzel Brião.
+// Dirigido pela mesma tabela única da ISA usada pela CPU e pelo assembler.
+// =============================================================================
+
+/**
+ * Desmonta uma instrução.
+ * @param ler função(endereco) → byte (sem efeitos colaterais: use memória crua)
+ * @returns {{end, size, bytes, texto, m, mode}}
+ */
+function desmontar(ler, end, simbolos = null) {
+  const op = ler(end & 0xFFFF), e = OPCODES[op];
+  if (!e) return { end, size: 1, bytes: [op], texto: `.BYTE $${hex(op)}`, m: null, mode: null };
+  const b = [op];
+  for (let i = 1; i < e.size; i++) b.push(ler((end + i) & 0xFFFF));
+  const w = b[1] | (b[2] << 8);
+  const nome = (v, d) => (simbolos && simbolos[v]) ? simbolos[v] : '$' + hex(v, d);
+  let o = '';
+  switch (e.mode) {
+    case 'imp': o = ''; break;
+    case 'acc': o = 'A'; break;
+    case 'imm': o = '#$' + hex(b[1]); break;
+    case 'zp': o = nome(b[1], 2); break;
+    case 'zpx': o = nome(b[1], 2) + ',X'; break;
+    case 'zpy': o = nome(b[1], 2) + ',Y'; break;
+    case 'abs': o = nome(w, 4); break;
+    case 'absx': o = nome(w, 4) + ',X'; break;
+    case 'absy': o = nome(w, 4) + ',Y'; break;
+    case 'ind': o = '(' + nome(w, 4) + ')'; break;
+    case 'izx': o = '(' + nome(b[1], 2) + ',X)'; break;
+    case 'izy': o = '(' + nome(b[1], 2) + '),Y'; break;
+    case 'rel': { const alvo = (end + 2 + (b[1] < 128 ? b[1] : b[1] - 256)) & 0xFFFF; o = nome(alvo, 4); break; }
+    case 'sr': o = b[1] + ',S'; break;
+  }
+  return { end, size: e.size, bytes: b, texto: o ? `${e.m} ${o}` : e.m, m: e.m, mode: e.mode, ciclos: e.cycles };
+}
+
+/** Desmonta n instruções a partir de end. */
+function desmontarFaixa(ler, end, n, simbolos = null) {
+  const out = [];
+  for (let i = 0; i < n && end <= 0xFFFF; i++) { const d = desmontar(ler, end, simbolos); out.push(d); end += d.size; }
+  return out;
+}
+
+
+// ===== src/generated/assets.js =====
+// ARQUIVO GERADO por tools/build.mjs — não edite à mão.
+// Wakatta8bits — Desenvolvido por Prof. Dr. Eduardo Wenzel Brião.
+const BIBLIOTECA = {"wakatta.h":"/* ==========================================================================\n * wakatta.h — Biblioteca padrão do Wakatta C\n * Wakatta8bits — Desenvolvido por Prof. Dr. Eduardo Wenzel Brião.\n *\n * Tipos: char = 8 bits sem sinal; int = 16 bits com sinal; ponteiros = 16 bits.\n * A implementação está em lib/wakatta.c (também em Wakatta C): leia-a para ver\n * como cada função conversa com o hardware através dos registradores de E/S.\n * ========================================================================== */\n\n#define TRUE  1\n#define FALSE 0\n#define NULL  0\n\n/* ---------- Registradores de E/S (memória mapeada, ver docs/07-memoria) ---------- */\n#define PPU_CTRL     (*(volatile unsigned char*)0x6000)\n#define PPU_MASK     (*(volatile unsigned char*)0x6001)\n#define PPU_STATUS   (*(volatile unsigned char*)0x6002)\n#define OAM_ADDR     (*(volatile unsigned char*)0x6003)\n#define OAM_DATA     (*(volatile unsigned char*)0x6004)\n#define SCROLL_X     (*(volatile unsigned char*)0x6005)\n#define SCROLL_XH    (*(volatile unsigned char*)0x6006)\n#define SCROLL_Y     (*(volatile unsigned char*)0x6007)\n#define SCROLL_YH    (*(volatile unsigned char*)0x6008)\n#define VRAM_ADDR_HI (*(volatile unsigned char*)0x6009)\n#define VRAM_ADDR_LO (*(volatile unsigned char*)0x600A)\n#define VRAM_DATA    (*(volatile unsigned char*)0x600B)\n#define OAM_DMA      (*(volatile unsigned char*)0x600C)\n#define SPLIT_Y      (*(volatile unsigned char*)0x600D)\n#define COL_A        (*(volatile unsigned char*)0x600E)\n#define COL_B        (*(volatile unsigned char*)0x600F)\n#define BMP_X        (*(volatile unsigned char*)0x6010)\n#define BMP_Y        (*(volatile unsigned char*)0x6011)\n#define BMP_COLOR    (*(volatile unsigned char*)0x6012)\n#define BMP_FILL     (*(volatile unsigned char*)0x6013)\n#define VRAM_INC     (*(volatile unsigned char*)0x6014)\n#define APU_ENABLE   (*(volatile unsigned char*)0x6060)\n#define APU_MASTER   (*(volatile unsigned char*)0x6061)\n#define PAD1         (*(volatile unsigned char*)0x6080)\n#define PAD1_PRESS   (*(volatile unsigned char*)0x6081)\n#define PAD1_REL     (*(volatile unsigned char*)0x6082)\n#define PAD2         (*(volatile unsigned char*)0x6083)\n#define PAD2_PRESS   (*(volatile unsigned char*)0x6084)\n#define PAD2_REL     (*(volatile unsigned char*)0x6085)\n#define KEY_CHAR     (*(volatile unsigned char*)0x6086)\n#define FRAME_LO     (*(volatile unsigned char*)0x6090)\n#define FRAME_HI     (*(volatile unsigned char*)0x6091)\n#define RNG          (*(volatile unsigned char*)0x6092)\n#define CONSOLE_CHAR (*(volatile unsigned char*)0x6094)\n#define PRINT_U8     (*(volatile unsigned char*)0x6095)\n#define PRINT_LO     (*(volatile unsigned char*)0x6096)\n#define PRINT_HI     (*(volatile unsigned char*)0x6097)\n\n/* ---------- Cores da paleta mestra (índice = matiz*16 + luminosidade) ---------- */\n#define BLACK       0x00\n#define DARK_GRAY   0x04\n#define GRAY        0x08\n#define LIGHT_GRAY  0x0B\n#define WHITE       0x0F\n#define DARK_RED    0x14\n#define RED         0x17\n#define ORANGE      0x27\n#define BROWN       0x24\n#define AMBER       0x38\n#define YELLOW      0x49\n#define LIME        0x58\n#define GREEN       0x77\n#define DARK_GREEN  0x74\n#define TEAL        0x87\n#define CYAN        0x98\n#define SKY         0xAA\n#define BLUE        0xB7\n#define DARK_BLUE   0xB3\n#define INDIGO      0xC7\n#define VIOLET      0xD7\n#define MAGENTA     0xE7\n#define PINK        0xF9\n\n/* ---------- Modos de vídeo (PPU_MASK) ---------- */\n#define MODE_BITMAP  1\n#define MODE_TILES   2\n#define MODE_SPRITES 4\n#define MODE_ALL     7\n\n/* ---------- Atributos de sprite e tile ---------- */\n#define PAL0 0\n#define PAL1 1\n#define PAL2 2\n#define PAL3 3\n#define BEHIND 0x20\n#define FLIP_H 0x40\n#define FLIP_V 0x80\n\n/* ---------- Botões ---------- */\n#define BTN_RIGHT  0x01\n#define BTN_LEFT   0x02\n#define BTN_DOWN   0x04\n#define BTN_UP     0x08\n#define BTN_START  0x10\n#define BTN_SELECT 0x20\n#define BTN_B      0x40\n#define BTN_A      0x80\n\n/* ---------- Canais de som ---------- */\n#define CH_PULSE1   0\n#define CH_PULSE2   1\n#define CH_TRIANGLE 2\n#define CH_NOISE    3\n\n/* ---------- Notas musicais (Hz) ---------- */\n#define REST     0\n#define NOTE_C3  131\n#define NOTE_D3  147\n#define NOTE_E3  165\n#define NOTE_F3  175\n#define NOTE_G3  196\n#define NOTE_A3  220\n#define NOTE_B3  247\n#define NOTE_C4  262\n#define NOTE_CS4 277\n#define NOTE_D4  294\n#define NOTE_DS4 311\n#define NOTE_E4  330\n#define NOTE_F4  349\n#define NOTE_FS4 370\n#define NOTE_G4  392\n#define NOTE_GS4 415\n#define NOTE_A4  440\n#define NOTE_AS4 466\n#define NOTE_B4  494\n#define NOTE_C5  523\n#define NOTE_D5  587\n#define NOTE_E5  659\n#define NOTE_F5  698\n#define NOTE_G5  784\n#define NOTE_A5  880\n#define NOTE_B5  988\n#define NOTE_C6  1047\n\n/* ---------- Gráficos: camada bitmap (256 x 240) ---------- */\nvoid screen_clear(char color);\nvoid draw_pixel(int x, int y, char color);\nvoid draw_rect(int x, int y, int w, int h, char color);\nvoid video_mode(char mask);\n\n/* ---------- Gráficos: tiles, texto e paletas ---------- */\nvoid vram_write(int addr, char value);\nchar vram_read(int addr);\nvoid palette_set(char index, char color);\nvoid tile_define(char tile, char* data);\nvoid tile_from_text(char tile, char* text);\nvoid draw_tile(char col, char row, char tile, char pal);\nvoid draw_text(char col, char row, char* text, char pal);\nvoid draw_number(char col, char row, unsigned int value, char digits, char pal);\nvoid tilemap_fill(char tile, char pal);\n\n/* ---------- Sprites ---------- */\nvoid sprite_define(char tile, char* data);\nvoid sprite_from_text(char tile, char* text);\nvoid sprite_set(char n, int x, int y, char tile, char attr);\nvoid draw_sprite(char n, int x, int y, char tile, char attr);\nvoid sprite_hide(char n);\nvoid sprites_clear(void);\nvoid sprite_update(void);\nvoid sprites_8x16(char on);\n\n/* ---------- Câmera e scroll ---------- */\nvoid scroll_set(int x, int y);\nvoid camera_set(int x, int y);\nvoid split_set(char line);\n\n/* ---------- Tempo ---------- */\nvoid wait_vblank(void);\nvoid delay_frames(char n);\nunsigned int timer(void);\n\n/* ---------- Entrada ---------- */\nchar key_down(char button);\nchar key_pressed(char button);\nchar key_released(char button);\nchar gamepad_pressed(char button);\nchar pad2_down(char button);\nchar key_char(void);\n\n/* ---------- Som ---------- */\nvoid sound_play(char channel, int freq, char volume, char frames);\nvoid sound_stop(char channel);\nvoid sound_set_frequency(char channel, int freq);\nvoid sound_set_volume(char channel, char volume);\nvoid sound_set_duty(char channel, char duty);\nvoid sound_envelope(char channel, char rate);\nvoid sound_sweep(char channel, char hz_per_frame);\nvoid music_play(int* song, char loop);\nvoid music_stop(void);\nvoid music_update(void);\n\n/* ---------- Jogo ---------- */\nint random(void);\nint random_range(int n);\nchar collision_check(int ax, int ay, int aw, int ah, int bx, int by, int bw, int bh);\nchar animation_play(char first, char count, char delay);\n\n/* ---------- Console de depuração da IDE ---------- */\nvoid print(char* text);\nvoid println(char* text);\nvoid print_char(char c);\nvoid print_int(int value);\n","wakatta.c":"/* ==========================================================================\n * wakatta.c — Implementação da biblioteca padrão do Wakatta C\n * Wakatta8bits — Desenvolvido por Prof. Dr. Eduardo Wenzel Brião.\n *\n * Tudo aqui é Wakatta C comum compilado junto com o seu programa (só as\n * funções que você usa entram no executável). Os poucos trechos asm(\"...\")\n * são laços curtos onde a velocidade importa; cada um está comentado.\n * Variáveis globais da biblioteca começam com wk_ para não colidir com as suas.\n * ========================================================================== */\n\nchar wk_c;               /* auxiliares para os laços em Assembly */\nchar wk_n;\n\n/* ======================= camada bitmap ======================= */\n\nvoid screen_clear(char color) {\n    BMP_FILL = color;                 /* preenche os 61 440 pixels da camada bitmap */\n    vram_write(0x3F00, color);        /* e define a cor de fundo (backdrop) */\n}\n\nvoid draw_pixel(int x, int y, char color) {\n    if (x < 0 || x > 255 || y < 0 || y > 239) return;\n    BMP_X = x;\n    BMP_Y = y;\n    BMP_COLOR = color;                /* escrever a cor plota o pixel em (X, Y) */\n}\n\nvoid draw_rect(int x, int y, int w, int h, char color) {\n    int j;\n    if (x < 0) { w = w + x; x = 0; }\n    if (y < 0) { h = h + y; y = 0; }\n    if (x + w > 256) w = 256 - x;\n    if (y + h > 240) h = 240 - y;\n    if (w <= 0 || h <= 0) return;\n    wk_c = color;\n    wk_n = w;                         /* 256 vira 0, e o laço abaixo faz 256 voltas */\n    for (j = 0; j < h; j++) {\n        BMP_X = x;\n        BMP_Y = y + j;\n        /* cada escrita em BMP_COLOR pinta um pixel e avança BMP_X sozinho */\n        asm(\"LDA _wk_c\\nLDX _wk_n\\n@rect: STA BMP_COLOR\\nDEX\\nBNE @rect\");\n    }\n}\n\nvoid video_mode(char mask) {\n    PPU_MASK = mask;\n}\n\n/* ======================= VRAM, tiles e texto ======================= */\n\nvoid vram_write(int addr, char value) {\n    VRAM_ADDR_HI = addr >> 8;\n    VRAM_ADDR_LO = addr;\n    VRAM_DATA = value;\n}\n\nchar vram_read(int addr) {\n    VRAM_ADDR_HI = addr >> 8;\n    VRAM_ADDR_LO = addr;\n    return VRAM_DATA;\n}\n\nvoid palette_set(char index, char color) {\n    vram_write(0x3F00 + index, color);\n}\n\n/* Copia 16 bytes (plano 0 e plano 1) para a tabela de padrões. */\nvoid wk_copiar16(int addr, char* data) {\n    char i;\n    VRAM_ADDR_HI = addr >> 8;\n    VRAM_ADDR_LO = addr;\n    for (i = 0; i < 16; i++) VRAM_DATA = data[i];\n}\n\nvoid tile_define(char tile, char* data) {\n    wk_copiar16(tile << 4, data);\n}\n\nvoid sprite_define(char tile, char* data) {\n    wk_copiar16(0x1000 + (tile << 4), data);\n}\n\n/* Converte 64 caracteres ('0'..'3', '.' = 0) nos dois planos de bits do tile. */\nvoid wk_tile_texto(int base, char* s) {\n    char y;\n    char x;\n    char p0;\n    char p1;\n    char c;\n    for (y = 0; y < 8; y++) {\n        p0 = 0;\n        p1 = 0;\n        for (x = 0; x < 8; x++) {\n            c = *s;\n            s++;\n            p0 = p0 << 1;\n            p1 = p1 << 1;\n            if (c == '1' || c == '3') p0 = p0 | 1;\n            if (c == '2' || c == '3') p1 = p1 | 1;\n        }\n        vram_write(base + y, p0);\n        vram_write(base + 8 + y, p1);\n    }\n}\n\nvoid tile_from_text(char tile, char* text) {\n    wk_tile_texto(tile << 4, text);\n}\n\nvoid sprite_from_text(char tile, char* text) {\n    wk_tile_texto(0x1000 + (tile << 4), text);\n}\n\nvoid draw_tile(char col, char row, char tile, char pal) {\n    /* Endereço = $2000 + row*64 + col. Em Assembly para ser rápido (é a\n     * função mais chamada ao montar cenários). Parâmetros na pilha, 2 bytes\n     * cada: col em 3,S · row em 5,S · tile em 7,S · pal em 9,S.          */\n    asm(\"LDA 5,S\\nAND #3\\nLSR A\\nROR A\\nROR A\\nCLC\\nADC 3,S\\nTAY\\n\"\n        \"LDA 5,S\\nLSR A\\nLSR A\\nORA #$20\\nSTA VRAM_ADDR_HI\\nSTY VRAM_ADDR_LO\\nLDA 7,S\\nSTA VRAM_DATA\\n\"\n        \"LDA 5,S\\nLSR A\\nLSR A\\nORA #$30\\nSTA VRAM_ADDR_HI\\nSTY VRAM_ADDR_LO\\nLDA 9,S\\nSTA VRAM_DATA\");\n}\n\nvoid draw_text(char col, char row, char* text, char pal) {\n    int a;\n    char* p;\n    char n;\n    a = (row << 6) + col;\n    VRAM_ADDR_HI = (0x2000 + a) >> 8;\n    VRAM_ADDR_LO = a;\n    p = text;\n    n = 0;\n    while (*p) {                      /* VRAM_DATA avança o endereço sozinho */\n        VRAM_DATA = *p;\n        p++;\n        n++;\n    }\n    VRAM_ADDR_HI = (0x3000 + a) >> 8;\n    VRAM_ADDR_LO = a;\n    while (n) {\n        VRAM_DATA = pal;\n        n--;\n    }\n}\n\nvoid draw_number(char col, char row, unsigned int value, char digits, char pal) {\n    char i;\n    i = digits;\n    while (i) {\n        i--;\n        draw_tile(col + i, row, '0' + value % 10, pal);\n        value = value / 10;\n    }\n}\n\nvoid tilemap_fill(char tile, char pal) {\n    /* 3 840 posições = 15 x 256: dois laços em Assembly com autoincremento da VRAM */\n    wk_c = tile;\n    VRAM_ADDR_HI = 0x20;\n    VRAM_ADDR_LO = 0;\n    asm(\"LDA _wk_c\\nLDY #15\\n@tf1: LDX #0\\n@tf2: STA VRAM_DATA\\nDEX\\nBNE @tf2\\nDEY\\nBNE @tf1\");\n    wk_c = pal;\n    VRAM_ADDR_HI = 0x30;\n    VRAM_ADDR_LO = 0;\n    asm(\"LDA _wk_c\\nLDY #15\\n@tf3: LDX #0\\n@tf4: STA VRAM_DATA\\nDEX\\nBNE @tf4\\nDEY\\nBNE @tf3\");\n}\n\n/* ======================= sprites ======================= */\n/* A cópia da OAM fica em $0200 (64 sprites x 4 bytes: Y, tile, atributo, X).\n * sprite_update()/wait_vblank() enviam a cópia para a PPU por DMA. */\n\nvoid sprite_set(char n, int x, int y, char tile, char attr) {\n    /* Equivale a:  if (x ou y fora da tela) esconde; senão\n     *              o = 0x0200 + n*4;  o[0]=y; o[1]=tile; o[2]=attr; o[3]=x;\n     * Em Assembly por desempenho. Pilha: n 3,S · x 5,S/6,S · y 7,S/8,S ·\n     * tile 9,S · attr 11,S.  Y >= 240 (ou negativo) esconde o sprite.    */\n    asm(\"LDA 3,S\\nAND #63\\nASL A\\nASL A\\nTAY\\n\"\n        \"LDA 6,S\\nBNE @esconde\\nLDA 8,S\\nBNE @esconde\\nLDA 7,S\\nCMP #240\\nBCS @esconde\\n\"\n        \"STA $0200,Y\\nLDA 9,S\\nSTA $0201,Y\\nLDA 11,S\\nSTA $0202,Y\\nLDA 5,S\\nSTA $0203,Y\\nJMP @fim\\n\"\n        \"@esconde: LDA #$FF\\nSTA $0200,Y\\n@fim:\");\n}\n\nvoid draw_sprite(char n, int x, int y, char tile, char attr) {\n    sprite_set(n, x, y, tile, attr);\n}\n\nvoid sprite_hide(char n) {\n    *((unsigned char*)0x0200 + (n << 2)) = 255;\n}\n\nvoid sprites_clear(void) {\n    asm(\"LDA #$FF\\nLDX #0\\n@sc: STA $0200,X\\nINX\\nBNE @sc\");\n}\n\nvoid sprite_update(void) {\n    OAM_DMA = 0x02;                   /* DMA: copia a página $02xx para a OAM */\n}\n\nvoid sprites_8x16(char on) {\n    if (on) PPU_CTRL = PPU_CTRL | 0x20;\n    else PPU_CTRL = PPU_CTRL & 0xDF;\n}\n\n/* ======================= câmera e scroll ======================= */\n\nvoid scroll_set(int x, int y) {\n    SCROLL_X = x;\n    SCROLL_XH = x >> 8;\n    SCROLL_Y = y;\n    SCROLL_YH = y >> 8;\n}\n\nvoid camera_set(int x, int y) {\n    scroll_set(x, y);\n}\n\nvoid split_set(char line) {\n    SPLIT_Y = line;                   /* linhas acima desta não rolam (placar fixo) */\n}\n\n/* ======================= tempo ======================= */\n\nchar wk_mus_ativa;\n\nvoid wait_vblank(void) {\n    asm(\"WAI\");                       /* dorme até o início do VBlank */\n    OAM_DMA = 0x02;                   /* sprites atualizados durante o VBlank */\n    if (wk_mus_ativa) music_update();\n}\n\nvoid delay_frames(char n) {\n    while (n) {\n        wait_vblank();\n        n--;\n    }\n}\n\nunsigned int timer(void) {\n    unsigned int lo;\n    lo = FRAME_LO;\n    return lo | (FRAME_HI << 8);\n}\n\n/* ======================= entrada ======================= */\n\nchar key_down(char button) { return (PAD1 & button) != 0; }\nchar key_pressed(char button) { return (PAD1_PRESS & button) != 0; }\nchar key_released(char button) { return (PAD1_REL & button) != 0; }\nchar gamepad_pressed(char button) { return (PAD1_PRESS & button) != 0; }\nchar pad2_down(char button) { return (PAD2 & button) != 0; }\nchar key_char(void) { return KEY_CHAR; }\n\n/* ======================= som ======================= */\n/* Cada canal tem 8 registradores a partir de $6040 + 8*canal. */\n\nvoid sound_play(char channel, int freq, char volume, char frames) {\n    unsigned char* r;\n    r = (unsigned char*)0x6040 + (channel << 3);\n    r[0] = (r[0] & 0xC0) | (volume & 15);\n    if (channel < 2 && (r[0] & 0xC0) == 0) r[0] = r[0] | 0x80;   /* pulse: 50% por padrão */\n    r[1] = freq;\n    r[2] = freq >> 8;\n    r[3] = frames;\n    r[6] = 1;                         /* TRIGGER: inicia a nota */\n}\n\nvoid sound_stop(char channel) {\n    unsigned char* r;\n    r = (unsigned char*)0x6040 + (channel << 3);\n    r[0] = r[0] & 0xC0;               /* volume 0, mantém o ciclo de trabalho */\n}\n\nvoid sound_set_frequency(char channel, int freq) {\n    unsigned char* r;\n    r = (unsigned char*)0x6040 + (channel << 3);\n    r[1] = freq;\n    r[2] = freq >> 8;\n}\n\nvoid sound_set_volume(char channel, char volume) {\n    unsigned char* r;\n    r = (unsigned char*)0x6040 + (channel << 3);\n    r[0] = (r[0] & 0xF0) | (volume & 15);\n}\n\nvoid sound_set_duty(char channel, char duty) {\n    unsigned char* r;\n    r = (unsigned char*)0x6040 + (channel << 3);\n    r[0] = (r[0] & 0x3F) | (duty << 6);\n}\n\nvoid sound_envelope(char channel, char rate) {\n    unsigned char* r;\n    r = (unsigned char*)0x6040 + (channel << 3);\n    if (rate) r[0] = r[0] | 0x10;\n    else r[0] = r[0] & 0xEF;\n    r[4] = rate;\n}\n\nvoid sound_sweep(char channel, char hz_per_frame) {\n    unsigned char* r;\n    r = (unsigned char*)0x6040 + (channel << 3);\n    r[5] = hz_per_frame;\n}\n\n/* Sequenciador: a música é um vetor de pares {frequência, quadros},\n * terminado por {0, 0}. Frequência 0 = pausa. Toca no canal Pulse 2. */\nint* wk_mus_ini;\nint* wk_mus_pos;\nchar wk_mus_cont;\nchar wk_mus_loop;\n\nvoid music_play(int* song, char loop) {\n    wk_mus_ini = song;\n    wk_mus_pos = song;\n    wk_mus_cont = 0;\n    wk_mus_loop = loop;\n    wk_mus_ativa = 1;\n}\n\nvoid music_stop(void) {\n    wk_mus_ativa = 0;\n    sound_stop(CH_PULSE2);\n}\n\nvoid music_update(void) {\n    int f;\n    int d;\n    if (!wk_mus_ativa) return;\n    if (wk_mus_cont) { wk_mus_cont--; return; }\n    f = wk_mus_pos[0];\n    d = wk_mus_pos[1];\n    if (d == 0) {\n        if (wk_mus_loop) { wk_mus_pos = wk_mus_ini; return; }\n        music_stop();\n        return;\n    }\n    if (f) sound_play(CH_PULSE2, f, 7, d);\n    else sound_stop(CH_PULSE2);\n    wk_mus_cont = d - 1;\n    wk_mus_pos = wk_mus_pos + 2;\n}\n\n/* ======================= jogo ======================= */\n\nint random(void) {\n    int a;\n    a = RNG;                          /* cada leitura avança o gerador (LFSR de 16 bits) */\n    return ((a << 8) | RNG) & 0x7FFF;\n}\n\nint random_range(int n) {\n    return random() % n;\n}\n\nchar collision_check(int ax, int ay, int aw, int ah, int bx, int by, int bw, int bh) {\n    return ax < bx + bw && bx < ax + aw && ay < by + bh && by < ay + ah;\n}\n\nchar animation_play(char first, char count, char delay) {\n    return first + (timer() / delay) % count;\n}\n\n/* ======================= console de depuração ======================= */\n\nvoid print(char* text) {\n    while (*text) {\n        CONSOLE_CHAR = *text;\n        text++;\n    }\n}\n\nvoid println(char* text) {\n    print(text);\n    CONSOLE_CHAR = 10;\n}\n\nvoid print_char(char c) {\n    CONSOLE_CHAR = c;\n}\n\nvoid print_int(int value) {\n    PRINT_LO = value;\n    PRINT_HI = value >> 8;            /* escrever o byte alto imprime o número */\n}\n"};
+const EXEMPLOS = [{"caminho":"examples/asm/01-registradores.asm","titulo":"01 — Registradores e flags","modo":"hardware","linguagem":"asm","texto":"; Título: 01 — Registradores e flags\n; Modo: hardware\n; Nível: 1\n; Objetivo: ver A, X, Y e as flags N, Z e C mudarem a cada instrução.\n; Como usar: clique em \"Passo\" (F10) várias vezes e observe a aba CPU.\ninicio:\n        LDA #5          ; A = 5            → Z=0, N=0\n        LDX #0          ; X = 0            → Z=1 (resultado zero)\n        LDY #$80        ; Y = $80 = 128    → N=1 (bit 7 ligado)\n        TAX             ; X = A = 5\n        INX             ; X = 6\n        DEY             ; Y = $7F          → N=0\n        CLC             ; C = 0\n        LDA #$FF\n        ADC #1          ; $FF + 1 = $100: A = $00, C=1 (vai-um), Z=1\n        LDA #200\n        SEC\n        SBC #100        ; 200 − 100 = 100, C=1 (não houve empréstimo)\n        HLT             ; para a CPU\n"},{"caminho":"examples/asm/02-memoria.asm","titulo":"02 — Memória e modos de endereçamento","modo":"hardware","linguagem":"asm","texto":"; Título: 02 — Memória e modos de endereçamento\n; Modo: hardware\n; Nível: 1\n; Objetivo: gravar e ler a memória com endereçamento imediato, página zero,\n; absoluto e indexado. Acompanhe na aba Memória (bytes alterados ficam laranja).\nVALOR   = $10               ; um endereço na página zero\nTABELA  = $0300             ; início da RAM geral\n\ninicio:\n        LDA #$2A\n        STA VALOR           ; página zero: instrução de 2 bytes\n        STA TABELA          ; absoluto: instrução de 3 bytes\n        LDX #0\n@laco:  TXA\n        STA TABELA+1,X      ; indexado por X: $0301, $0302, …\n        INX\n        CPX #8\n        BNE @laco\n        LDY #3\n        LDA TABELA+1,Y      ; lê o 4º elemento (vale 3)\n        STA VALOR+1\n        LDA #<TABELA        ; byte baixo do endereço\n        STA $20\n        LDA #>TABELA        ; byte alto do endereço\n        STA $21\n        LDY #5\n        LDA ($20),Y         ; indireto indexado: lê TABELA+5\n        STA VALOR+2\n        HLT\n"},{"caminho":"examples/asm/03-flags-e-desvios.asm","titulo":"03 — Comparações, flags e desvios","modo":"hardware","linguagem":"asm","texto":"; Título: 03 — Comparações, flags e desvios\n; Modo: hardware\n; Nível: 1\n; Objetivo: entender CMP e os desvios condicionais BEQ, BNE, BCC, BCS.\n; O programa classifica três números e imprime \"<\", \"=\" ou \">\" no console.\ninicio:\n        LDX #0\n@prox:  LDA valores,X\n        CMP #50             ; compara A com 50 (calcula A − 50 sem guardar)\n        BEQ @igual          ; Z=1 → iguais\n        BCC @menor          ; C=0 → A < 50\n        LDA #'>'\n        JMP @mostra\n@igual: LDA #'='\n        JMP @mostra\n@menor: LDA #'<'\n@mostra:\n        STA CONSOLE_CHAR\n        INX\n        CPX #3\n        BNE @prox\n        HLT\n\nvalores: .BYTE 10, 50, 90\n"},{"caminho":"examples/asm/04-pilha.asm","titulo":"04 — A pilha: PHA, PLA, JSR e RTS","modo":"hardware","linguagem":"asm","texto":"; Título: 04 — A pilha: PHA, PLA, JSR e RTS\n; Modo: hardware\n; Nível: 2\n; Objetivo: ver a pilha ($0100–$01FF) crescer para baixo. JSR empilha o\n; endereço de retorno; RTS o desempilha. Use \"Passo\" e a aba CPU.\ninicio:\n        LDX #$FF\n        TXS                 ; SP = $FF (pilha vazia)\n        LDA #1\n        PHA                 ; empilha 1 → SP = $FE\n        LDA #2\n        PHA                 ; empilha 2 → SP = $FD\n        JSR dobra           ; empilha o endereço de retorno (2 bytes)\n        PLA                 ; desempilha 2 (último a entrar, primeiro a sair)\n        STA $10\n        PLA                 ; desempilha 1\n        STA $11\n        HLT\n\n; Sub-rotina: lê o topo da pilha sem desempilhar (modo n,S) e dobra.\n; Na pilha agora: [retorno lo][retorno hi][2][1]  → o 2 está em 3,S\ndobra:  LDA 3,S\n        ASL A\n        STA $12             ; $12 = 4\n        RTS\n"},{"caminho":"examples/asm/05-entrada-saida.asm","titulo":"05 — E/S mapeada em memória","modo":"hardware","linguagem":"asm","texto":"; Título: 05 — E/S mapeada em memória\n; Modo: hardware\n; Nível: 2\n; Objetivo: os dispositivos são endereços! Escrever em $6094 imprime um\n; caractere; ler $6092 sorteia um número; $6090 conta quadros.\n; Veja na aba Barramento qual dispositivo responde a cada acesso.\ninicio:\n        LDX #0\n@txt:   LDA msg,X\n        BEQ @num\n        STA CONSOLE_CHAR    ; $6094: dispositivo \"Sistema\"\n        INX\n        BNE @txt\n@num:   LDA RNG             ; $6092: gerador aleatório\n        STA PRINT_U8        ; $6095: imprime o byte em decimal\n        LDA #10\n        STA CONSOLE_CHAR\n        LDA PPU_STATUS      ; $6002: estado da PPU (vídeo)\n        HLT\n\nmsg:    .ASCIIZ \"Sorteio: \"\n"},{"caminho":"examples/asm/06-lacos.asm","titulo":"06 — Laços: soma de 1 a 100","modo":"assembly","linguagem":"asm","texto":"; Título: 06 — Laços: soma de 1 a 100\n; Modo: assembly\n; Nível: 1\n; Objetivo: um laço com contador em X e um resultado de 16 bits (2 bytes).\nSOMA = $10                  ; $10 = byte baixo, $11 = byte alto\n\ninicio:\n        LDA #0\n        STA SOMA\n        STA SOMA+1\n        LDX #100\n@laco:  TXA\n        CLC\n        ADC SOMA            ; soma o byte baixo\n        STA SOMA\n        LDA SOMA+1\n        ADC #0              ; propaga o vai-um para o byte alto\n        STA SOMA+1\n        DEX\n        BNE @laco\n        LDA SOMA            ; imprime a soma (5050) como número de 16 bits\n        STA PRINT_LO\n        LDA SOMA+1\n        STA PRINT_HI\n        HLT\n"},{"caminho":"examples/asm/07-subrotinas.asm","titulo":"07 — Sub-rotinas e passagem de parâmetros","modo":"assembly","linguagem":"asm","texto":"; Título: 07 — Sub-rotinas e passagem de parâmetros\n; Modo: assembly\n; Nível: 2\n; Objetivo: organizar o programa em sub-rotinas reutilizáveis.\n; imprime: endereço do texto em $20/$21 (ponteiro na página zero).\nPTR = $20\n\ninicio:\n        LDA #<ola\n        STA PTR\n        LDA #>ola\n        STA PTR+1\n        JSR imprime\n        LDA #<tchau\n        STA PTR\n        LDA #>tchau\n        STA PTR+1\n        JSR imprime\n        HLT\n\nimprime:\n        LDY #0\n@c:     LDA (PTR),Y         ; lê o caractere apontado\n        BEQ @fim            ; 0 marca o fim do texto\n        STA CONSOLE_CHAR\n        INY\n        BNE @c\n@fim:   LDA #10             ; quebra de linha\n        STA CONSOLE_CHAR\n        RTS\n\nola:    .ASCIIZ \"Ola, sub-rotina!\"\ntchau:  .ASCIIZ \"Ate a proxima.\"\n"},{"caminho":"examples/asm/08-multiplicacao.asm","titulo":"08 — Multiplicação por somas e deslocamentos","modo":"assembly","linguagem":"asm","texto":"; Título: 08 — Multiplicação por somas e deslocamentos\n; Modo: assembly\n; Nível: 3\n; Objetivo: a CPU não tem instrução de multiplicar. Este é o algoritmo\n; \"deslocar e somar\" (o mesmo que o compilador C usa): 8 bits × 8 bits = 16 bits.\nA_    = $10\nB_    = $11\nRES   = $12                 ; $12/$13\n\ninicio:\n        LDA #123\n        STA A_\n        LDA #45\n        STA B_\n        JSR mult8\n        LDA RES\n        STA PRINT_LO\n        LDA RES+1\n        STA PRINT_HI        ; imprime 5535\n        HLT\n\n; RES = A_ × B_\nmult8:  LDA #0\n        STA RES\n        STA RES+1\n        LDX #8\n@bit:   ASL RES             ; RES = RES × 2\n        ROL RES+1\n        ASL B_              ; bit mais alto de B_ vai para o carry\n        BCC @prox\n        LDA RES\n        CLC\n        ADC A_\n        STA RES\n        LDA RES+1\n        ADC #0\n        STA RES+1\n@prox:  DEX\n        BNE @bit\n        RTS\n"},{"caminho":"examples/asm/09-texto-console.asm","titulo":"09 — Tabuada no console","modo":"assembly","linguagem":"asm","texto":"; Título: 09 — Tabuada no console\n; Modo: assembly\n; Nível: 2\n; Objetivo: laços aninhados e impressão de números.\nN = $10\nI = $11\nR = $12\n\ninicio:\n        LDA #7\n        STA N\n        LDA #1\n        STA I\n        LDA #0\n        STA R\n@linha: LDA N\n        STA PRINT_U8\n        LDX #0\n@t1:    LDA txt_x,X\n        BEQ @t2\n        STA CONSOLE_CHAR\n        INX\n        BNE @t1\n@t2:    LDA I\n        STA PRINT_U8\n        LDA #' '\n        STA CONSOLE_CHAR\n        LDA #'='\n        STA CONSOLE_CHAR\n        LDA #' '\n        STA CONSOLE_CHAR\n        LDA R\n        CLC\n        ADC N\n        STA R               ; R = N × I (somas sucessivas)\n        STA PRINT_U8\n        LDA #10\n        STA CONSOLE_CHAR\n        INC I\n        LDA I\n        CMP #11\n        BNE @linha\n        HLT\n\ntxt_x:  .ASCIIZ \" x \"\n"},{"caminho":"examples/asm/10-pixels.asm","titulo":"10 — Primeiros pixels (camada bitmap)","modo":"assembly","linguagem":"asm","texto":"; Título: 10 — Primeiros pixels (camada bitmap)\n; Modo: assembly\n; Nível: 1\n; Objetivo: desenhar com três registradores: BMP_X, BMP_Y e BMP_COLOR.\n; Cada escrita em BMP_COLOR pinta um pixel e avança BMP_X sozinho.\ninicio:\n        LDA #$B2            ; azul-escuro\n        STA BMP_FILL        ; pinta a tela inteira\n        LDY #0\n@diag:  STY BMP_X           ; diagonal: X = Y\n        STY BMP_Y\n        TYA\n        STA BMP_COLOR       ; a cor varia com Y (paleta de 256 cores)\n        INY\n        CPY #240\n        BNE @diag\n        LDA #20             ; linha horizontal amarela em Y = 200\n        STA BMP_X\n        LDA #200\n        STA BMP_Y\n        LDA #$49\n        LDX #216\n@hor:   STA BMP_COLOR\n        DEX\n        BNE @hor\n        HLT\n"},{"caminho":"examples/asm/11-paleta.asm","titulo":"11 — A paleta de 256 cores","modo":"assembly","linguagem":"asm","texto":"; Título: 11 — A paleta de 256 cores\n; Modo: assembly\n; Nível: 2\n; Objetivo: mostrar todas as cores: índice = matiz × 16 + luminosidade.\n; Cada cor ocupa um quadrado de 16 × 15 pixels.\nCOR = $10\nLIN = $11\n\ninicio:\n        LDA #0\n        STA COR\n@cor:   LDA COR             ; linha da tela = (COR / 16) × 15\n        LSR A\n        LSR A\n        LSR A\n        LSR A\n        STA LIN\n        ASL A\n        ASL A\n        ASL A\n        ASL A\n        SEC\n        SBC LIN             ; ×16 − ×1 = ×15\n        STA BMP_Y\n        LDY #15             ; 15 linhas por quadrado\n@lin:   LDA COR             ; coluna = (COR mod 16) × 16\n        ASL A\n        ASL A\n        ASL A\n        ASL A\n        STA BMP_X\n        LDA COR\n        LDX #16\n@px:    STA BMP_COLOR\n        DEX\n        BNE @px\n        INC BMP_Y\n        DEY\n        BNE @lin\n        INC COR\n        BNE @cor            ; depois de 255 volta a 0: fim\n        HLT\n"},{"caminho":"examples/asm/12-tiles-e-texto.asm","titulo":"12 — Tiles, tilemap e texto","modo":"assembly","linguagem":"asm","texto":"; Título: 12 — Tiles, tilemap e texto\n; Modo: assembly\n; Nível: 2\n; Objetivo: a tela de tiles é uma grade de 32 × 30 células de 8 × 8 pixels.\n; A ROM de caracteres já traz as letras: o tile de 'A' é o número 65.\n; Gravamos na VRAM pelas portas VRAM_ADDR_HI/LO e VRAM_DATA.\ninicio:\n        LDA #0\n        STA PPU_MASK        ; desliga o vídeo enquanto escrevemos\n        ; paleta de fundo 0: preto, branco, amarelo, azul\n        LDA #$3F\n        STA VRAM_ADDR_HI\n        LDA #$00\n        STA VRAM_ADDR_LO\n        LDX #0\n@pal:   LDA cores,X\n        STA VRAM_DATA       ; o endereço avança sozinho\n        INX\n        CPX #4\n        BNE @pal\n        ; texto na linha 10, coluna 9 → tilemap $2000 + 10×64 + 9 = $2289\n        LDA #$22\n        STA VRAM_ADDR_HI\n        LDA #$89\n        STA VRAM_ADDR_LO\n        LDX #0\n@txt:   LDA msg,X\n        BEQ @tile\n        STA VRAM_DATA\n        INX\n        BNE @txt\n        ; um tile próprio (nº 128): moldura com cor 2\n@tile:  LDA #$08            ; padrões de fundo: tile 128 → $0800\n        STA VRAM_ADDR_HI\n        LDA #$00\n        STA VRAM_ADDR_LO\n        LDX #0\n@pad:   LDA moldura,X\n        STA VRAM_DATA\n        INX\n        CPX #16\n        BNE @pad\n        ; linha de tiles 128 na linha 12\n        LDA #$23\n        STA VRAM_ADDR_HI\n        LDA #$09\n        STA VRAM_ADDR_LO\n        LDA #128\n        LDX #14\n@lin:   STA VRAM_DATA\n        DEX\n        BNE @lin\n        LDA #$02            ; liga só o fundo de tiles\n        STA PPU_MASK\n        HLT\n\ncores:  .BYTE $00, $0F, $49, $B7\nmsg:    .ASCIIZ \"OLA, TILES!\"\n; plano 0 (bit baixo) e plano 1 (bit alto) de cada linha do tile\nmoldura: .BYTE $00, $00, $00, $00, $00, $00, $00, $00\n         .BYTE $FF, $81, $BD, $A5, $A5, $BD, $81, $FF\n"},{"caminho":"examples/asm/13-sprite-controle.asm","titulo":"13 — Sprite controlado pelo teclado","modo":"assembly","linguagem":"asm","texto":"; Título: 13 — Sprite controlado pelo teclado\n; Modo: assembly\n; Nível: 3\n; Objetivo: ler o controle ($6080), mover um sprite e sincronizar com o\n; VBlank (WAI). A OAM é copiada de $0200 para a PPU com OAM_DMA.\n; Use as setas. Clique na tela e depois em Executar.\nPX = $10\nPY = $11\n\ninicio:\n        LDA #$3F            ; paleta de sprite 0 = $3F10\n        STA VRAM_ADDR_HI\n        LDA #$10\n        STA VRAM_ADDR_LO\n        LDX #0\n@pal:   LDA cores,X\n        STA VRAM_DATA\n        INX\n        CPX #4\n        BNE @pal\n        LDA #$10            ; padrão do sprite 1 → VRAM $1010\n        STA VRAM_ADDR_HI\n        STA VRAM_ADDR_LO\n        LDX #0\n@pad:   LDA bola,X\n        STA VRAM_DATA\n        INX\n        CPX #16\n        BNE @pad\n        LDA #$FF            ; esconde os 64 sprites (Y = 255)\n        LDX #0\n@esc:   STA $0200,X\n        INX\n        BNE @esc\n        LDA #124\n        STA PX\n        LDA #116\n        STA PY\n        LDA #$A2            ; fundo azul-escuro\n        STA BMP_FILL\nlaco:   WAI                 ; espera o VBlank (1/60 s)\n        LDA PAD1\n        LSR A               ; bit 0: direita → carry\n        BCC @e\n        INC PX\n@e:     LSR A               ; bit 1: esquerda\n        BCC @b\n        DEC PX\n@b:     LSR A               ; bit 2: baixo\n        BCC @c\n        INC PY\n@c:     LSR A               ; bit 3: cima\n        BCC @fim\n        DEC PY\n@fim:   LDA PY              ; OAM: Y, tile, atributo, X\n        STA $0200\n        LDA #1\n        STA $0201\n        LDA #0\n        STA $0202\n        LDA PX\n        STA $0203\n        LDA #2\n        STA OAM_DMA         ; copia $0200–$02FF para a OAM\n        JMP laco\n\ncores:  .BYTE $00, $49, $17, $0F\nbola:   .BYTE $3C, $7E, $FF, $FF, $FF, $FF, $7E, $3C   ; plano 0\n        .BYTE $00, $18, $3C, $3C, $3C, $18, $00, $00   ; plano 1\n"},{"caminho":"examples/asm/14-nmi-vblank.asm","titulo":"14 — Interrupção NMI no VBlank","modo":"assembly","linguagem":"asm","texto":"; Título: 14 — Interrupção NMI no VBlank\n; Modo: assembly\n; Nível: 3\n; Objetivo: com PPU_CTRL bit 7 ligado, a PPU interrompe a CPU 60 vezes por\n; segundo. A rotina NMI conta quadros e troca a cor de fundo a cada 30.\n; O programa principal fica num laço vazio.\nCONT = $10\nCOR  = $11\n\ninicio:\n        LDA #0\n        STA CONT\n        LDA #$14\n        STA COR\n        LDA #$80\n        STA PPU_CTRL        ; habilita NMI no início do VBlank\nprincipal:\n        JMP principal       ; o trabalho acontece na interrupção\n\nnmi:    PHA                 ; salva A (a interrupção pode chegar a qualquer momento)\n        INC CONT\n        LDA CONT\n        CMP #30\n        BNE @sai\n        LDA #0\n        STA CONT\n        LDA COR\n        CLC\n        ADC #$10            ; próxima matiz, mesma luminosidade\n        STA COR\n        STA BMP_FILL\n        LDA #'*'\n        STA CONSOLE_CHAR\n@sai:   PLA\n        RTI                 ; volta ao ponto interrompido\n\n        .ORG $FFFA          ; vetores: NMI, RESET, IRQ\n        .WORD nmi, inicio, 0\n"},{"caminho":"examples/asm/15-som.asm","titulo":"15 — Som: tocando uma escala","modo":"assembly","linguagem":"asm","texto":"; Título: 15 — Som: tocando uma escala\n; Modo: assembly\n; Nível: 2\n; Objetivo: programar o canal Pulse 1 ($6040–$6047). A frequência é escrita\n; em Hz (FREQ_LO/FREQ_HI); TRIGGER inicia a nota. Ligue o botão \"Som\".\nP1_CTRL = $6040\nP1_FLO  = $6041\nP1_FHI  = $6042\nP1_LEN  = $6043\nP1_TRIG = $6046\n\ninicio:\n        LDA #$8C            ; duty 50% (bits 7–6 = 10), volume 12\n        STA P1_CTRL\n        LDX #0\n@nota:  LDA notas,X         ; frequência (16 bits, little-endian)\n        STA P1_FLO\n        LDA notas+1,X\n        STA P1_FHI\n        LDA #14             ; duração: 14 quadros\n        STA P1_LEN\n        LDA #1\n        STA P1_TRIG\n        LDY #16             ; espera 16 quadros\n@esp:   WAI\n        DEY\n        BNE @esp\n        INX\n        INX\n        CPX #16\n        BNE @nota\n        HLT\n\nnotas:  .WORD 262, 294, 330, 349, 392, 440, 494, 523   ; dó, ré, mi, fá, sol, lá, si, dó\n"},{"caminho":"examples/asm/16-scroll.asm","titulo":"16 — Rolagem (scroll) do fundo","modo":"assembly","linguagem":"asm","texto":"; Título: 16 — Rolagem (scroll) do fundo\n; Modo: assembly\n; Nível: 3\n; Objetivo: o tilemap tem 64 × 60 tiles (o dobro da tela). Escrever em\n; SCROLL_X move a \"janela\" visível. A tela rola sozinha para a direita.\ninicio:\n        LDA #$3F\n        STA VRAM_ADDR_HI\n        LDA #0\n        STA VRAM_ADDR_LO\n        LDA #$A9            ; fundo azul-claro\n        STA VRAM_DATA\n        LDA #$0F\n        STA VRAM_DATA\n        ; escreve \"WAKATTA\" em várias colunas da linha 14\n        LDY #0\n@col:   LDA #$23            ; linha 14 → $2000 + 14×64 = $2380\n        STA VRAM_ADDR_HI\n        TYA\n        CLC\n        ADC #$80\n        STA VRAM_ADDR_LO\n        LDX #0\n@txt:   LDA msg,X\n        BEQ @prox\n        STA VRAM_DATA\n        INX\n        BNE @txt\n@prox:  TYA\n        CLC\n        ADC #10\n        TAY\n        CMP #60\n        BCC @col\n        LDA #$02\n        STA PPU_MASK        ; só fundo de tiles\n        LDX #0\nlaco:   WAI\n        STX SCROLL_X        ; desloca 1 pixel por quadro\n        INX\n        JMP laco\n\nmsg:    .ASCIIZ \"WAKATTA\"\n"},{"caminho":"examples/asm/17-colisao.asm","titulo":"17 — Colisão de sprites por hardware","modo":"assembly","linguagem":"asm","texto":"; Título: 17 — Colisão de sprites por hardware\n; Modo: assembly\n; Nível: 3\n; Objetivo: a PPU detecta pixels de sprites que se sobrepõem e informa os\n; dois sprites em COL_A/COL_B (bit 4 de PPU_STATUS). Um sprite anda até\n; encostar no outro; então o fundo fica vermelho.\nX0 = $10\n\ninicio:\n        LDA #$3F\n        STA VRAM_ADDR_HI\n        LDA #$11\n        STA VRAM_ADDR_LO\n        LDA #$0F\n        STA VRAM_DATA       ; cor 1 da paleta de sprite 0 = branco\n        LDA #$10\n        STA VRAM_ADDR_HI\n        STA VRAM_ADDR_LO\n        LDA #$FF\n        LDX #8\n@pad:   STA VRAM_DATA       ; tile 1 = quadrado sólido (plano 0)\n        DEX\n        BNE @pad\n        LDA #$FF\n        LDX #0\n@esc:   STA $0200,X\n        INX\n        BNE @esc\n        LDA #100            ; sprite 1 parado em (180, 100)\n        STA $0204\n        LDA #1\n        STA $0205\n        LDA #0\n        STA $0206\n        LDA #180\n        STA $0207\n        LDA #20\n        STA X0\n        LDA #$02\n        STA BMP_FILL\nlaco:   WAI\n        LDA PPU_STATUS      ; bit 4 = colisão no quadro anterior\n        AND #$10\n        BNE bateu\n        INC X0\n        LDA #100            ; sprite 0 anda para a direita\n        STA $0200\n        LDA #1\n        STA $0201\n        LDA #0\n        STA $0202\n        LDA X0\n        STA $0203\n        LDA #2\n        STA OAM_DMA\n        JMP laco\nbateu:  LDA #$17\n        STA BMP_FILL\n        LDA COL_A\n        STA PRINT_U8        ; imprime \"0\" e \"1\": os sprites que colidiram\n        LDA #' '\n        STA CONSOLE_CHAR\n        LDA COL_B\n        STA PRINT_U8\n        HLT\n"},{"caminho":"examples/c/01-ola.c","titulo":"01 — Olá, Wakatta C","modo":"c","linguagem":"c","texto":"/* Título: 01 — Olá, Wakatta C\n * Modo: c\n * Nível: 1\n * Objetivo: o primeiro programa. println() escreve no console da IDE.\n * Abra a aba \"C → Assembly\" para ver o código de máquina gerado.\n */\n#include <wakatta.h>\n\nint main() {\n    println(\"Ola, Wakatta8bits!\");\n    print(\"2 + 3 = \");\n    print_int(2 + 3);\n    println(\"\");\n    return 0;\n}\n"},{"caminho":"examples/c/02-tipos.c","titulo":"02 — Tipos: char e int","modo":"c","linguagem":"c","texto":"/* Título: 02 — Tipos: char e int\n * Modo: c\n * Nível: 1\n * Objetivo: char tem 8 bits (0 a 255); int tem 16 bits (-32768 a 32767).\n * Veja o que acontece quando um valor não cabe no tipo (estouro).\n */\n#include <wakatta.h>\n\nint main() {\n    char c;\n    int i;\n    unsigned int u;\n\n    c = 250;\n    c = c + 10;                 /* 260 não cabe em 8 bits: vira 4 */\n    print(\"char 250 + 10 = \"); print_int(c); println(\"\");\n\n    i = 32767;\n    i = i + 1;                  /* passa do maior int: vira -32768 */\n    print(\"int 32767 + 1 = \"); print_int(i); println(\"\");\n\n    u = 40000;                  /* unsigned int vai de 0 a 65535 */\n    print(\"40000 / 3 = \"); print_int(u / 3); println(\"\");\n\n    print(\"sizeof(char) = \"); print_int(sizeof(char));\n    print(\", sizeof(int) = \"); print_int(sizeof(int)); println(\"\");\n    return 0;\n}\n"},{"caminho":"examples/c/03-funcoes.c","titulo":"03 — Laços e funções","modo":"c","linguagem":"c","texto":"/* Título: 03 — Laços e funções\n * Modo: c\n * Nível: 1\n * Objetivo: for, while, if e funções com parâmetros e retorno.\n * Use \"Passo C\" (F11) para executar uma linha de C por vez.\n */\n#include <wakatta.h>\n\nint eh_primo(int n) {\n    int d;\n    if (n < 2) return 0;\n    for (d = 2; d * d <= n; d++) {\n        if (n % d == 0) return 0;\n    }\n    return 1;\n}\n\nint main() {\n    int n;\n    int total;\n    total = 0;\n    print(\"Primos ate 100: \");\n    for (n = 1; n <= 100; n++) {\n        if (eh_primo(n)) {\n            print_int(n);\n            print_char(' ');\n            total++;\n        }\n    }\n    println(\"\");\n    print(\"Total: \");\n    print_int(total);\n    println(\"\");\n    return 0;\n}\n"},{"caminho":"examples/c/04-vetores-ponteiros.c","titulo":"04 — Vetores e ponteiros","modo":"c","linguagem":"c","texto":"/* Título: 04 — Vetores e ponteiros\n * Modo: c\n * Nível: 2\n * Objetivo: um vetor é uma sequência de bytes na memória; um ponteiro guarda\n * um endereço. Ordenamos um vetor (bolha) e percorremos um texto com ponteiro.\n * Na aba Memória, vá a $0300 (RAM) para ver o vetor mudar.\n */\n#include <wakatta.h>\n\nint v[8] = {42, -7, 15, 3, 99, 0, 28, 11};\n\nvoid ordenar(int* a, int n) {\n    int i;\n    int j;\n    int t;\n    for (i = 0; i < n - 1; i++)\n        for (j = 0; j < n - 1 - i; j++)\n            if (a[j] > a[j + 1]) {\n                t = a[j];\n                a[j] = a[j + 1];\n                a[j + 1] = t;\n            }\n}\n\nint comprimento(char* s) {\n    char* p;\n    p = s;\n    while (*p) p++;\n    return p - s;               /* diferença de ponteiros = número de elementos */\n}\n\nint main() {\n    int i;\n    ordenar(v, 8);\n    for (i = 0; i < 8; i++) { print_int(v[i]); print_char(' '); }\n    println(\"\");\n    print(\"Comprimento de \\\"arquitetura\\\": \");\n    print_int(comprimento(\"arquitetura\"));\n    println(\"\");\n    return 0;\n}\n"},{"caminho":"examples/c/05-recursao.c","titulo":"05 — Recursão e a pilha","modo":"c","linguagem":"c","texto":"/* Título: 05 — Recursão e a pilha\n * Modo: c\n * Nível: 2\n * Objetivo: cada chamada guarda parâmetros e endereço de retorno na pilha\n * ($0100–$01FF). Pause durante hanoi() e veja a pilha na aba CPU.\n */\n#include <wakatta.h>\n\nint movimentos;\n\nint fatorial(int n) {\n    if (n <= 1) return 1;\n    return n * fatorial(n - 1);\n}\n\nvoid hanoi(char n, char origem, char destino, char aux) {\n    if (n == 0) return;\n    hanoi(n - 1, origem, aux, destino);\n    movimentos++;\n    if (n == 3) {                 /* mostra só os movimentos do maior disco */\n        print(\"disco 3: \"); print_char(origem); print(\" -> \"); print_char(destino); println(\"\");\n    }\n    hanoi(n - 1, aux, destino, origem);\n}\n\nint main() {\n    char i;\n    for (i = 0; i <= 7; i++) {\n        print_int(i); print(\"! = \"); print_int(fatorial(i)); println(\"\");\n    }\n    hanoi(4, 'A', 'C', 'B');\n    print(\"Torre de Hanoi com 4 discos: \");\n    print_int(movimentos);\n    println(\" movimentos\");\n    return 0;\n}\n"},{"caminho":"examples/c/06-desenho.c","titulo":"06 — Desenho na camada bitmap","modo":"c","linguagem":"c","texto":"/* Título: 06 — Desenho na camada bitmap\n * Modo: c\n * Nível: 1\n * Objetivo: draw_pixel e draw_rect pintam pixels de 0 a 255 (x) e 0 a 239 (y).\n */\n#include <wakatta.h>\n\nint main() {\n    int i;\n    screen_clear(SKY);\n    draw_rect(0, 180, 256, 60, DARK_GREEN);       /* chão */\n    draw_rect(40, 120, 70, 60, ORANGE);           /* casa */\n    draw_rect(65, 150, 20, 30, BROWN);            /* porta */\n    for (i = 0; i < 40; i++) {                    /* telhado em degraus */\n        draw_rect(35 + i, 120 - i / 2, 80 - 2 * i, 1, RED);\n    }\n    draw_rect(200, 30, 24, 24, YELLOW);           /* sol */\n    for (i = 0; i < 256; i = i + 2) {             /* uma faixa com todas as matizes */\n        draw_pixel(i, 230, (i & 0xF0) | 8);\n    }\n    return 0;\n}\n"},{"caminho":"examples/c/07-texto-tiles.c","titulo":"07 — Texto e tiles próprios","modo":"c","linguagem":"c","texto":"/* Título: 07 — Texto e tiles próprios\n * Modo: c\n * Nível: 2\n * Objetivo: a tela de tiles tem 32 × 30 células. draw_text usa a ROM de\n * caracteres; tile_from_text cria um desenho 8 × 8 com 4 cores ('0' a '3').\n */\n#include <wakatta.h>\n\nint main() {\n    char x;\n    video_mode(MODE_TILES);\n    palette_set(0, DARK_BLUE);       /* cor de fundo */\n    palette_set(1, WHITE);           /* subpaleta 0 */\n    palette_set(2, YELLOW);\n    palette_set(3, RED);\n    palette_set(5, GREEN);           /* subpaleta 1: cores 5, 6, 7 */\n    palette_set(6, LIME);\n    palette_set(7, BROWN);\n\n    tile_from_text(128,\n        \"00011000\"\n        \"00111100\"\n        \"01122110\"\n        \"11222211\"\n        \"11222211\"\n        \"01122110\"\n        \"00111100\"\n        \"00033000\");\n    tile_from_text(129,\n        \"11111111\"\n        \"12222221\"\n        \"12111121\"\n        \"12133121\"\n        \"12133121\"\n        \"12111121\"\n        \"12222221\"\n        \"11111111\");\n\n    draw_text(8, 4, \"WAKATTA 8 BITS\", PAL0);\n    draw_text(6, 6, \"TILES DE 8 X 8 PIXELS\", PAL0);\n    for (x = 4; x < 28; x++) {\n        draw_tile(x, 12, 129, PAL0);\n        draw_tile(x, 20, 128, PAL1);\n    }\n    draw_number(14, 16, 2026, 4, PAL0);\n    return 0;\n}\n"},{"caminho":"examples/c/08-sprite.c","titulo":"08 — Sprite controlado pelo jogador","modo":"c","linguagem":"c","texto":"/* Título: 08 — Sprite controlado pelo jogador\n * Modo: c\n * Nível: 2\n * Objetivo: o laço de jogo: ler o controle, atualizar, esperar o VBlank.\n * Use as setas; A (tecla X) troca a cor. Clique na tela antes de jogar.\n */\n#include <wakatta.h>\n\nint main() {\n    int x;\n    int y;\n    char pal;\n    screen_clear(DARK_BLUE);\n    palette_set(17, YELLOW);  palette_set(18, ORANGE); palette_set(19, BLACK);   /* sprite pal 0 */\n    palette_set(21, CYAN);    palette_set(22, BLUE);   palette_set(23, BLACK);   /* sprite pal 1 */\n    sprite_from_text(1,\n        \"00111100\"\n        \"01111110\"\n        \"11311311\"\n        \"11111111\"\n        \"12111121\"\n        \"11222211\"\n        \"01111110\"\n        \"00111100\");\n    sprites_clear();\n    x = 124; y = 112; pal = 0;\n    while (1) {\n        if (key_down(BTN_LEFT) && x > 0) x--;\n        if (key_down(BTN_RIGHT) && x < 248) x++;\n        if (key_down(BTN_UP) && y > 0) y--;\n        if (key_down(BTN_DOWN) && y < 232) y++;\n        if (key_pressed(BTN_A)) pal = pal ^ 1;\n        sprite_set(0, x, y, 1, pal);\n        wait_vblank();\n    }\n    return 0;\n}\n"},{"caminho":"examples/c/09-animacao.c","titulo":"09 — Animação e muitos sprites","modo":"c","linguagem":"c","texto":"/* Título: 09 — Animação e muitos sprites\n * Modo: c\n * Nível: 2\n * Objetivo: 16 sprites quicando, com quadros de animação alternados.\n * A PPU desenha no máximo 16 sprites por linha (veja a aba PPU).\n */\n#include <wakatta.h>\n\nint px[16];\nint py[16];\nint vx[16];\nint vy[16];\n\nint main() {\n    char i;\n    char quadro;\n    screen_clear(BLACK);\n    palette_set(17, MAGENTA); palette_set(18, PINK); palette_set(19, WHITE);\n    sprite_from_text(1,\n        \"00011000\" \"00122100\" \"01233210\" \"12333321\"\n        \"12333321\" \"01233210\" \"00122100\" \"00011000\");\n    sprite_from_text(2,\n        \"00000000\" \"00011000\" \"00122100\" \"01233210\"\n        \"01233210\" \"00122100\" \"00011000\" \"00000000\");\n    sprites_clear();\n    for (i = 0; i < 16; i++) {\n        px[i] = random_range(240);\n        py[i] = random_range(220);\n        vx[i] = 1 + random_range(2);\n        vy[i] = 1 + random_range(3);\n        if (random() & 1) vx[i] = -vx[i];\n    }\n    while (1) {\n        quadro = animation_play(1, 2, 8);           /* alterna os tiles 1 e 2 */\n        for (i = 0; i < 16; i++) {\n            px[i] += vx[i];\n            py[i] += vy[i];\n            if (px[i] < 0 || px[i] > 248) vx[i] = -vx[i];\n            if (py[i] < 0 || py[i] > 232) vy[i] = -vy[i];\n            sprite_set(i, px[i], py[i], quadro, 0);\n        }\n        wait_vblank();\n    }\n    return 0;\n}\n"},{"caminho":"examples/c/10-som-musica.c","titulo":"10 — Som e música","modo":"c","linguagem":"c","texto":"/* Título: 10 — Som e música\n * Modo: c\n * Nível: 2\n * Objetivo: music_play toca uma melodia (pares {frequência, quadros}) no\n * Pulse 2, atualizada a cada wait_vblank. Os botões tocam efeitos nos\n * outros canais. Ligue o botão \"Som\". A: bipe · B: ruído · START: grave.\n * Melodia original composta para este exemplo.\n */\n#include <wakatta.h>\n\nint melodia[] = {\n    NOTE_C4, 10, NOTE_E4, 10, NOTE_G4, 10, NOTE_C5, 20,\n    NOTE_B4, 10, NOTE_G4, 10, NOTE_A4, 20, REST, 10,\n    NOTE_F4, 10, NOTE_A4, 10, NOTE_G4, 10, NOTE_E4, 20,\n    NOTE_D4, 10, NOTE_E4, 10, NOTE_C4, 30, REST, 20,\n    0, 0\n};\n\nint main() {\n    screen_clear(INDIGO);\n    video_mode(MODE_ALL);\n    draw_text(6, 10, \"A: BIPE   B: RUIDO\", PAL0);\n    draw_text(6, 12, \"START: NOTA GRAVE\", PAL0);\n    music_play(melodia, 1);\n    while (1) {\n        if (key_pressed(BTN_A)) {\n            sound_envelope(CH_PULSE1, 2);\n            sound_play(CH_PULSE1, NOTE_A5, 15, 20);\n        }\n        if (key_pressed(BTN_B)) {\n            sound_envelope(CH_NOISE, 1);\n            sound_play(CH_NOISE, 2000, 15, 15);\n        }\n        if (key_pressed(BTN_START)) sound_play(CH_TRIANGLE, NOTE_C3, 15, 30);\n        wait_vblank();\n    }\n    return 0;\n}\n"},{"caminho":"examples/c/11-scroll.c","titulo":"11 — Rolagem com placar fixo","modo":"c","linguagem":"c","texto":"/* Título: 11 — Rolagem com placar fixo\n * Modo: c\n * Nível: 3\n * Objetivo: o tilemap tem 512 × 480 pixels; camera_set escolhe a parte\n * visível. split_set(16) mantém as duas primeiras linhas de tiles paradas\n * (placar). Setas movem a câmera.\n */\n#include <wakatta.h>\n\nint main() {\n    int cx;\n    int cy;\n    char x;\n    char y;\n    video_mode(MODE_TILES);\n    palette_set(0, SKY);\n    palette_set(1, WHITE); palette_set(2, GREEN); palette_set(3, BROWN);\n    palette_set(5, BLACK); palette_set(6, YELLOW); palette_set(7, RED);\n    tile_from_text(130,\n        \"22222222\" \"23222232\" \"33333333\" \"33333333\"\n        \"33313333\" \"33333333\" \"33333133\" \"33333333\");\n    tile_from_text(131,\n        \"00011000\" \"00111100\" \"01111110\" \"11111111\"\n        \"00000000\" \"00000000\" \"00000000\" \"00000000\");\n    /* um mundo de 64 × 60 tiles */\n    for (y = 2; y < 60; y++)\n        for (x = 0; x < 64; x++) {\n            if ((y >= 26 && y < 30) || y >= 56 || (y >= 20 && y < 26 && (x & 15) < 3)) draw_tile(x, y, 130, PAL0);\n            else if (((x * 7 + y * 3) & 31) == 0) draw_tile(x, y, 131, PAL0);\n        }\n    draw_text(36, 12, \"MUNDO DE 64 X 60 TILES\", PAL1);\n    draw_text(4, 40, \"A SEGUNDA TELA DE BAIXO\", PAL1);\n    for (x = 0; x < 64; x++) { draw_tile(x, 0, 1, PAL1); draw_tile(x, 1, ' ', PAL1); }\n    draw_text(1, 1, \"CAMERA X:     Y:\", PAL1);\n    split_set(16);\n    cx = 0; cy = 0;\n    while (1) {\n        if (key_down(BTN_RIGHT)) cx += 2;\n        if (key_down(BTN_LEFT)) cx -= 2;\n        if (key_down(BTN_DOWN) && cy < 238) cy += 2;\n        if (key_down(BTN_UP) && cy > 0) cy -= 2;\n        cx = cx & 511;            /* o mapa \"dá a volta\" horizontalmente */\n        camera_set(cx, cy);\n        draw_number(11, 1, cx, 3, PAL1);\n        draw_number(18, 1, cy, 3, PAL1);\n        wait_vblank();\n    }\n    return 0;\n}\n"},{"caminho":"examples/c/12-colisao.c","titulo":"12 — Colisão por retângulos","modo":"c","linguagem":"c","texto":"/* Título: 12 — Colisão por retângulos\n * Modo: c\n * Nível: 2\n * Objetivo: collision_check compara dois retângulos (x, y, largura, altura).\n * Leve o quadrado amarelo até as moedas; o placar conta os pontos.\n */\n#include <wakatta.h>\n\nint mx[5];\nint my[5];\n\nint main() {\n    int x;\n    int y;\n    int pontos;\n    char i;\n    video_mode(MODE_TILES | MODE_SPRITES);\n    palette_set(0, DARK_GREEN);\n    palette_set(1, WHITE);\n    palette_set(17, YELLOW); palette_set(18, ORANGE);\n    palette_set(21, AMBER);  palette_set(22, WHITE);\n    sprite_from_text(1,\n        \"11111111\" \"12222221\" \"12111121\" \"12111121\"\n        \"12111121\" \"12111121\" \"12222221\" \"11111111\");\n    sprite_from_text(2,\n        \"00111100\" \"01122110\" \"11211211\" \"11211211\"\n        \"11211211\" \"11211211\" \"01122110\" \"00111100\");\n    sprites_clear();\n    for (i = 0; i < 5; i++) { mx[i] = 20 + random_range(216); my[i] = 30 + random_range(190); }\n    x = 120; y = 120; pontos = 0;\n    draw_text(1, 1, \"PONTOS:\", PAL0);\n    while (1) {\n        if (key_down(BTN_LEFT)) x -= 2;\n        if (key_down(BTN_RIGHT)) x += 2;\n        if (key_down(BTN_UP)) y -= 2;\n        if (key_down(BTN_DOWN)) y += 2;\n        if (x < 0) x = 0;\n        if (x > 248) x = 248;\n        if (y < 16) y = 16;\n        if (y > 232) y = 232;\n        for (i = 0; i < 5; i++) {\n            if (collision_check(x, y, 8, 8, mx[i], my[i], 8, 8)) {\n                pontos++;\n                sound_play(CH_PULSE1, NOTE_E5, 12, 6);\n                mx[i] = 20 + random_range(216);\n                my[i] = 30 + random_range(190);\n            }\n            sprite_set(i + 1, mx[i], my[i], 2, 1);\n        }\n        sprite_set(0, x, y, 1, 0);\n        draw_number(9, 1, pontos, 3, PAL0);\n        wait_vblank();\n    }\n    return 0;\n}\n"},{"caminho":"examples/c/13-structs-switch.c","titulo":"13 — struct, enum e switch","modo":"c","linguagem":"c","texto":"/* Título: 13 — struct, enum e switch\n * Modo: c\n * Nível: 2\n * Objetivo: uma struct agrupa os dados de um personagem; um enum dá nome\n * aos estados; um switch escolhe o comportamento de cada estado (máquina\n * de estados, como nos jogos). Na aba Memória, vá a $0300: cada Monstro\n * ocupa 7 bytes seguidos (sizeof), sem bytes de preenchimento.\n */\n#include <wakatta.h>\n\nenum Estado { DORMINDO, ANDANDO, ATACANDO, FUGINDO };\n\nstruct Ponto { int x; int y; };\n\ntypedef struct {\n    char estado;            /* deslocamento 0 */\n    struct Ponto pos;       /* deslocamentos 1..4 */\n    char vida;              /* deslocamento 5 */\n    char nome;              /* deslocamento 6: uma letra */\n} Monstro;\n\nMonstro bando[3] = {\n    { DORMINDO, {10, 0}, 3, 'A' },\n    { ANDANDO,  {50, 0}, 2, 'B' },\n    { ATACANDO, {90, 0}, 1, 'C' },\n};\n\n/* Recebe um PONTEIRO: a função altera o monstro original. */\nvoid atualizar(Monstro *m, int heroi) {\n    switch (m->estado) {\n        case DORMINDO:\n            if (m->pos.x - heroi < 30) m->estado = ANDANDO;   /* acordou */\n            break;\n        case ANDANDO:\n            m->pos.x -= 10;\n            if (m->pos.x - heroi < 15) m->estado = ATACANDO;\n            break;\n        case ATACANDO:\n            m->vida--;\n            if (m->vida == 0) m->estado = FUGINDO;\n            break;\n        default:                       /* FUGINDO */\n            m->pos.x += 20;\n    }\n}\n\nchar letraDoEstado(char e) {\n    switch (e) {\n        case DORMINDO: return 'z';\n        case ANDANDO:  return '>';\n        case ATACANDO: return '!';\n        default:       return '<';\n    }\n}\n\nint main() {\n    char turno;\n    char i;\n    int heroi;\n    heroi = 0;\n    print(\"sizeof(Monstro) = \"); print_int(sizeof(Monstro)); print_char('\\n');\n    for (turno = 1; turno <= 4; turno++) {\n        heroi += 5;\n        print(\"T\"); print_int(turno); print(\":\");\n        for (i = 0; i < 3; i++) {\n            atualizar(&bando[i], heroi);\n            print_char(' ');\n            print_char(bando[i].nome);\n            print_char(letraDoEstado(bando[i].estado));\n            print_int(bando[i].pos.x);\n        }\n        print_char('\\n');\n    }\n    return 0;\n}\n"},{"caminho":"games/01-pong.c","titulo":"Pong","modo":"jogos","linguagem":"c","texto":"/* Título: Pong\n * Modo: jogos\n * Nível: 1\n * Jogo de tênis de mesa para 1 jogador contra a CPU (ou 2 jogadores:\n * o controle 2 assume a raquete direita quando aperta qualquer direção).\n * Controles: ↑/↓ movem a raquete · START começa e pausa.\n * Conceitos: sprites, colisão por retângulos, placar com tiles, som.\n * Arte e sons originais. Wakatta8bits — Prof. Dr. Eduardo Wenzel Brião.\n */\n#include <wakatta.h>\n\n#define ALTURA_RAQ 24\n#define PONTOS_VITORIA 7\n\nint bx;  int by;          /* bola */\nint vx;  int vy;\nint p1;  int p2;          /* topo das raquetes (y) */\nchar pontos1; char pontos2;\nchar humano2;             /* 1 se o controle 2 está jogando */\n\nvoid desenhar_raquete(char s, int x, int y) {\n    sprite_set(s, x, y, 1, 0);\n    sprite_set(s + 1, x, y + 8, 1, 0);\n    sprite_set(s + 2, x, y + 16, 1, 0);\n}\n\nvoid placar(void) {\n    draw_number(12, 1, pontos1, 1, PAL0);\n    draw_number(19, 1, pontos2, 1, PAL0);\n}\n\nvoid sacar(char direcao) {\n    bx = 124; by = 116;\n    vx = direcao ? 2 : -2;\n    vy = random_range(2) ? 1 : -1;\n}\n\nvoid preparar_graficos(void) {\n    video_mode(MODE_TILES | MODE_SPRITES);\n    palette_set(0, BLACK);\n    palette_set(1, WHITE); palette_set(2, GRAY);\n    palette_set(17, WHITE);\n    tile_from_text(128,                      /* traço da rede */\n        \"00011000\" \"00011000\" \"00011000\" \"00000000\"\n        \"00011000\" \"00011000\" \"00011000\" \"00000000\");\n    sprite_from_text(1,                      /* pedaço de raquete */\n        \"01111110\" \"11111111\" \"11111111\" \"11111111\"\n        \"11111111\" \"11111111\" \"11111111\" \"01111110\");\n    sprite_from_text(2,                      /* bola */\n        \"00111100\" \"01111110\" \"11111111\" \"11111111\"\n        \"11111111\" \"11111111\" \"01111110\" \"00111100\");\n    tilemap_fill(' ', PAL0);\n    sprites_clear();\n}\n\nvoid tela_titulo(void) {\n    char y;\n    preparar_graficos();\n    draw_text(14, 8, \"PONG\", PAL0);\n    draw_text(10, 14, \"APERTE START\", PAL0);\n    draw_text(4, 18, \"SETAS: MOVER A RAQUETE\", PAL0);\n    draw_text(4, 20, \"CONTROLE 2: SEGUNDO JOGADOR\", PAL0);\n    draw_text(4, 22, \"PRIMEIRO A FAZER 7 VENCE\", PAL0);\n    while (!key_pressed(BTN_START)) wait_vblank();\n    preparar_graficos();\n    for (y = 3; y < 30; y++) draw_tile(15, y, 128, PAL0);   /* rede */\n}\n\nchar jogar(void) {\n    int alvo;\n    pontos1 = 0; pontos2 = 0; humano2 = 0;\n    p1 = 104; p2 = 104;\n    placar();\n    sacar(1);\n    while (1) {\n        if (key_pressed(BTN_START)) {                 /* pausa */\n            draw_text(13, 14, \"PAUSA\", PAL0);\n            wait_vblank();\n            while (!key_pressed(BTN_START)) wait_vblank();\n            draw_text(13, 14, \"     \", PAL0);\n        }\n        /* jogador 1 */\n        if (key_down(BTN_UP) && p1 > 24) p1 -= 3;\n        if (key_down(BTN_DOWN) && p1 < 232 - ALTURA_RAQ) p1 += 3;\n        /* jogador 2: humano (controle 2) ou CPU */\n        if (PAD2) humano2 = 1;\n        if (humano2) {\n            if (pad2_down(BTN_UP) && p2 > 24) p2 -= 3;\n            if (pad2_down(BTN_DOWN) && p2 < 232 - ALTURA_RAQ) p2 += 3;\n        } else if (vx > 0) {\n            alvo = by - 8;\n            if (alvo > p2 + 2 && p2 < 232 - ALTURA_RAQ) p2 += 2;\n            if (alvo < p2 - 2 && p2 > 24) p2 -= 2;\n        }\n        /* bola */\n        bx += vx; by += vy;\n        if (by < 24) { by = 24; vy = -vy; sound_play(CH_PULSE1, 300, 8, 3); }\n        if (by > 224) { by = 224; vy = -vy; sound_play(CH_PULSE1, 300, 8, 3); }\n        if (vx < 0 && collision_check(bx, by, 8, 8, 16, p1, 8, ALTURA_RAQ)) {\n            vx = -vx; if (vx < 5) vx++;\n            vy = (by - p1 - 8) / 4;                 /* ângulo depende do ponto de contato */\n            if (vy == 0) vy = 1;\n            sound_play(CH_PULSE1, 600, 12, 4);\n        }\n        if (vx > 0 && collision_check(bx, by, 8, 8, 232, p2, 8, ALTURA_RAQ)) {\n            vx = -vx; if (vx > -5) vx--;\n            vy = (by - p2 - 8) / 4;\n            if (vy == 0) vy = -1;\n            sound_play(CH_PULSE1, 600, 12, 4);\n        }\n        if (bx < 0) { pontos2++; placar(); sound_play(CH_TRIANGLE, 150, 15, 20); sacar(0); delay_frames(30); }\n        if (bx > 248) { pontos1++; placar(); sound_play(CH_TRIANGLE, 400, 15, 20); sacar(1); delay_frames(30); }\n        if (pontos1 == PONTOS_VITORIA) return 1;\n        if (pontos2 == PONTOS_VITORIA) return 2;\n        desenhar_raquete(0, 16, p1);\n        desenhar_raquete(3, 232, p2);\n        sprite_set(6, bx, by, 2, 0);\n        wait_vblank();\n    }\n    return 0;\n}\n\nint main() {\n    char vencedor;\n    while (1) {\n        tela_titulo();\n        vencedor = jogar();\n        sprites_clear();\n        tilemap_fill(' ', PAL0);\n        placar();\n        if (vencedor == 1) draw_text(9, 12, \"VOCE VENCEU!\", PAL0);\n        else draw_text(8, 12, humano2 ? \"JOGADOR 2 VENCEU\" : \"A CPU VENCEU\", PAL0);\n        draw_text(8, 16, \"APERTE START\", PAL0);\n        wait_vblank();\n        while (!key_pressed(BTN_START)) wait_vblank();\n    }\n    return 0;\n}\n"},{"caminho":"games/02-snake.c","titulo":"Snake","modo":"jogos","linguagem":"c","texto":"/* Título: Snake\n * Modo: jogos\n * Nível: 1\n * A cobra cresce a cada fruta. Não bata nas paredes nem no próprio corpo.\n * Controles: setas mudam a direção · START começa e pausa.\n * Conceitos: vetor circular (fila), tilemap como \"memória de tela\",\n * leitura da VRAM para detectar colisão, gerador aleatório.\n * Arte e sons originais. Wakatta8bits — Prof. Dr. Eduardo Wenzel Brião.\n */\n#include <wakatta.h>\n\n#define LARG 30            /* área de jogo: colunas 1..30, linhas 3..28 */\n#define MAXC 400           /* tamanho máximo da cobra */\n#define T_VAZIO ' '\n#define T_CORPO 128\n#define T_CABECA 129\n#define T_FRUTA 130\n#define T_MURO 131\n\nchar cx[MAXC];             /* fila circular com as posições do corpo */\nchar cy[MAXC];\nint cabeca;                /* índice da cabeça na fila */\nint cauda;                 /* índice da cauda */\nint tamanho;\nchar dx; char dy;          /* direção atual */\nchar ndx; char ndy;        /* próxima direção (lida do controle) */\nint pontos;\nint recorde;\n\nchar tile_em(char col, char lin) {\n    return vram_read(0x2000 + (lin << 6) + col);\n}\n\nvoid graficos(void) {\n    video_mode(MODE_TILES);\n    palette_set(0, 0x72);                 /* verde-escuro */\n    palette_set(1, WHITE); palette_set(2, YELLOW); palette_set(3, BLACK);\n    palette_set(5, LIME); palette_set(6, 0x75); palette_set(7, BLACK);      /* cobra */\n    palette_set(9, RED); palette_set(10, GREEN); palette_set(11, WHITE);    /* fruta */\n    palette_set(13, BROWN); palette_set(14, ORANGE); palette_set(15, BLACK); /* muro */\n    tile_from_text(T_CORPO,\n        \"01111110\" \"11222211\" \"12211221\" \"12122121\"\n        \"12122121\" \"12211221\" \"11222211\" \"01111110\");\n    tile_from_text(T_CABECA,\n        \"01111110\" \"11111111\" \"13111131\" \"13111131\"\n        \"11111111\" \"11111111\" \"11122111\" \"01111110\");\n    tile_from_text(T_FRUTA,\n        \"00002200\" \"00022000\" \"01111110\" \"11111131\"\n        \"11111131\" \"11111111\" \"01111110\" \"00111100\");\n    tile_from_text(T_MURO,\n        \"11121111\" \"11121111\" \"22222222\" \"11111121\"\n        \"11111121\" \"22222222\" \"11121111\" \"11121111\");\n}\n\nvoid nova_fruta(void) {\n    char x; char y;\n    do {\n        x = 1 + random_range(LARG);\n        y = 3 + random_range(26);\n    } while (tile_em(x, y) != T_VAZIO);\n    draw_tile(x, y, T_FRUTA, PAL2);\n}\n\nvoid cenario(void) {\n    char i;\n    tilemap_fill(T_VAZIO, PAL0);\n    for (i = 0; i < 32; i++) { draw_tile(i, 2, T_MURO, PAL3); draw_tile(i, 29, T_MURO, PAL3); }\n    for (i = 3; i < 29; i++) { draw_tile(0, i, T_MURO, PAL3); draw_tile(31, i, T_MURO, PAL3); }\n    draw_text(1, 0, \"PONTOS\", PAL0);\n    draw_text(19, 0, \"RECORDE\", PAL0);\n    draw_number(27, 0, recorde, 4, PAL0);\n}\n\nchar jogar(void) {\n    char nx; char ny; char t; char espera; char vel;\n    int i;\n    cenario();\n    tamanho = 4; cauda = 0; cabeca = 3;\n    for (i = 0; i < 4; i++) { cx[i] = 8 + i; cy[i] = 15; draw_tile(8 + i, 15, T_CORPO, PAL1); }\n    draw_tile(11, 15, T_CABECA, PAL1);\n    dx = 1; dy = 0; ndx = 1; ndy = 0;\n    pontos = 0; vel = 8; espera = vel;\n    draw_number(8, 0, pontos, 4, PAL0);\n    nova_fruta();\n    while (1) {\n        /* lê o controle em todo quadro, mas só move a cada \"vel\" quadros */\n        if (key_down(BTN_UP) && dy == 0) { ndx = 0; ndy = 255; }\n        if (key_down(BTN_DOWN) && dy == 0) { ndx = 0; ndy = 1; }\n        if (key_down(BTN_LEFT) && dx == 0) { ndx = 255; ndy = 0; }\n        if (key_down(BTN_RIGHT) && dx == 0) { ndx = 1; ndy = 0; }\n        if (key_pressed(BTN_START)) {\n            draw_text(13, 1, \"PAUSA\", PAL0);\n            wait_vblank();\n            while (!key_pressed(BTN_START)) wait_vblank();\n            draw_text(13, 1, \"     \", PAL0);\n        }\n        wait_vblank();\n        espera--;\n        if (espera) continue;\n        espera = vel;\n        dx = ndx; dy = ndy;\n        nx = cx[cabeca] + dx;           /* 255 funciona como -1 em 8 bits */\n        ny = cy[cabeca] + dy;\n        t = tile_em(nx, ny);\n        if (t == T_MURO || t == T_CORPO) return 0;     /* bateu */\n        draw_tile(cx[cabeca], cy[cabeca], T_CORPO, PAL1);\n        cabeca++; if (cabeca == MAXC) cabeca = 0;\n        cx[cabeca] = nx; cy[cabeca] = ny;\n        draw_tile(nx, ny, T_CABECA, PAL1);\n        if (t == T_FRUTA) {\n            tamanho++;\n            pontos += 10;\n            draw_number(8, 0, pontos, 4, PAL0);\n            sound_play(CH_PULSE1, 880, 12, 5);\n            if (vel > 3 && pontos % 50 == 0) vel--;     /* acelera */\n            if (tamanho >= MAXC - 1) return 1;\n            nova_fruta();\n        } else {\n            draw_tile(cx[cauda], cy[cauda], T_VAZIO, PAL0);  /* apaga a cauda */\n            cauda++; if (cauda == MAXC) cauda = 0;\n        }\n    }\n    return 0;\n}\n\nint main() {\n    graficos();\n    recorde = 0;\n    while (1) {\n        tilemap_fill(T_VAZIO, PAL0);\n        draw_text(13, 8, \"SNAKE\", PAL0);\n        draw_tile(12, 11, T_CORPO, PAL1); draw_tile(13, 11, T_CORPO, PAL1);\n        draw_tile(14, 11, T_CORPO, PAL1); draw_tile(15, 11, T_CABECA, PAL1);\n        draw_tile(18, 11, T_FRUTA, PAL2);\n        draw_text(10, 15, \"APERTE START\", PAL0);\n        draw_text(5, 19, \"SETAS MUDAM A DIRECAO\", PAL0);\n        while (!key_pressed(BTN_START)) wait_vblank();\n        jogar();\n        sound_play(CH_NOISE, 300, 15, 30);\n        if (pontos > recorde) recorde = pontos;\n        draw_text(11, 13, \"FIM DE JOGO\", PAL0);\n        draw_text(10, 15, \"APERTE START\", PAL0);\n        delay_frames(30);\n        while (!key_pressed(BTN_START)) wait_vblank();\n    }\n    return 0;\n}\n"},{"caminho":"games/03-breakout.c","titulo":"Breakout","modo":"jogos","linguagem":"c","texto":"/* Título: Breakout\n * Modo: jogos\n * Nível: 2\n * Destrua todos os tijolos rebatendo a bola com a raquete. 3 vidas.\n * Controles: ←/→ movem a raquete · A lança a bola · START pausa.\n * Conceitos: tilemap como mapa de colisão (pixel → coluna/linha de tile),\n * subpaletas por linha de tijolos, sprites, som.\n * Arte e sons originais. Wakatta8bits — Prof. Dr. Eduardo Wenzel Brião.\n */\n#include <wakatta.h>\n\n#define T_TIJ_E 128        /* metade esquerda do tijolo */\n#define T_TIJ_D 129        /* metade direita */\n#define T_PAREDE 130\n#define RAQ_Y 216\n\nint bx; int by; int vx; int vy;\nint rx;                    /* raquete: x da borda esquerda (32 px de largura) */\nchar presa;                /* bola presa na raquete antes do lançamento */\nchar vidas;\nint pontos;\nint restantes;\nchar fase;\n\nvoid graficos(void) {\n    video_mode(MODE_TILES | MODE_SPRITES);\n    palette_set(0, 0x01);\n    palette_set(1, WHITE); palette_set(2, GRAY); palette_set(3, DARK_GRAY);\n    /* quatro subpaletas, uma cor de tijolo em cada */\n    palette_set(5, 0x17); palette_set(6, 0x1B); palette_set(7, 0x13);\n    palette_set(9, 0x37); palette_set(10, 0x3B); palette_set(11, 0x33);\n    palette_set(13, 0x77); palette_set(14, 0x7B); palette_set(15, 0x73);\n    palette_set(17, WHITE); palette_set(18, CYAN); palette_set(19, BLUE);\n    tile_from_text(T_TIJ_E,\n        \"22222222\" \"21111111\" \"21111111\" \"21111111\"\n        \"21111111\" \"21111111\" \"33333333\" \"00000000\");\n    tile_from_text(T_TIJ_D,\n        \"22222220\" \"11111130\" \"11111130\" \"11111130\"\n        \"11111130\" \"11111130\" \"33333330\" \"00000000\");\n    tile_from_text(T_PAREDE,\n        \"12121212\" \"21212121\" \"12121212\" \"21212121\"\n        \"12121212\" \"21212121\" \"12121212\" \"21212121\");\n    sprite_from_text(1,                       /* bola */\n        \"00000000\" \"00111000\" \"01211100\" \"01111100\"\n        \"01111100\" \"00111000\" \"00000000\" \"00000000\");\n    sprite_from_text(2,                       /* raquete: ponta esquerda */\n        \"00000000\" \"03333333\" \"32222222\" \"32111111\"\n        \"32111111\" \"33333333\" \"03333333\" \"00000000\");\n    sprite_from_text(3,                       /* raquete: meio */\n        \"00000000\" \"33333333\" \"22222222\" \"11111111\"\n        \"11111111\" \"33333333\" \"33333333\" \"00000000\");\n    sprite_from_text(4,                       /* raquete: ponta direita */\n        \"00000000\" \"33333330\" \"22222223\" \"11111123\"\n        \"11111123\" \"33333333\" \"33333330\" \"00000000\");\n}\n\nvoid montar_fase(void) {\n    char c; char l; char pal;\n    tilemap_fill(' ', PAL0);\n    for (l = 2; l < 30; l++) { draw_tile(0, l, T_PAREDE, PAL0); draw_tile(31, l, T_PAREDE, PAL0); }\n    for (c = 0; c < 32; c++) draw_tile(c, 2, T_PAREDE, PAL0);\n    restantes = 0;\n    for (l = 5; l < 11; l++) {\n        pal = 1 + (l - 5) / 2;\n        for (c = 1; c < 31; c = c + 2) {\n            if (fase > 1 && ((c + l) & 3) == 0) continue;   /* fase 2+: buracos no muro */\n            draw_tile(c, l, T_TIJ_E, pal);\n            draw_tile(c + 1, l, T_TIJ_D, pal);\n            restantes++;\n        }\n    }\n    draw_text(1, 0, \"PONTOS\", PAL0);\n    draw_text(14, 0, \"FASE\", PAL0);\n    draw_text(22, 0, \"VIDAS\", PAL0);\n}\n\nvoid hud(void) {\n    draw_number(8, 0, pontos, 5, PAL0);\n    draw_number(19, 0, fase, 1, PAL0);\n    draw_number(28, 0, vidas, 1, PAL0);\n}\n\n/* Se o ponto (px, py) está num tijolo, apaga o tijolo e devolve 1. */\nchar acertou(int px, int py) {\n    char c; char l; char t;\n    c = px >> 3; l = py >> 3;\n    t = vram_read(0x2000 + (l << 6) + c);\n    if (t == T_TIJ_D) { c--; t = T_TIJ_E; }\n    if (t != T_TIJ_E) return 0;\n    draw_tile(c, l, ' ', PAL0);\n    draw_tile(c + 1, l, ' ', PAL0);\n    restantes--;\n    pontos += 10 * (11 - l);              /* tijolos mais altos valem mais */\n    hud();\n    sound_play(CH_PULSE1, 400 + l * 60, 12, 4);\n    return 1;\n}\n\nvoid desenhar(void) {\n    sprite_set(0, bx, by, 1, 0);\n    sprite_set(1, rx, RAQ_Y, 2, 0);\n    sprite_set(2, rx + 8, RAQ_Y, 3, 0);\n    sprite_set(3, rx + 16, RAQ_Y, 3, 0);\n    sprite_set(4, rx + 24, RAQ_Y, 4, 0);\n}\n\nchar jogar(void) {\n    int cx; int cy;\n    while (1) {\n        if (key_pressed(BTN_START)) {\n            draw_text(13, 16, \"PAUSA\", PAL0);\n            wait_vblank();\n            while (!key_pressed(BTN_START)) wait_vblank();\n            draw_text(13, 16, \"     \", PAL0);\n        }\n        if (key_down(BTN_LEFT) && rx > 8) rx -= 3;\n        if (key_down(BTN_RIGHT) && rx < 216) rx += 3;\n        if (presa) {\n            bx = rx + 13; by = RAQ_Y - 6;\n            if (key_pressed(BTN_A) || key_pressed(BTN_UP)) { presa = 0; vx = 2; vy = -2; }\n        } else {\n            /* movimento separado por eixo: facilita saber de que lado bateu */\n            bx += vx;\n            cx = bx + 3; cy = by + 3;              /* centro da bola */\n            if (bx < 8 || bx > 242) { vx = -vx; bx += vx; }\n            else if (acertou(vx > 0 ? bx + 6 : bx + 1, cy)) { vx = -vx; bx += vx; }\n            by += vy;\n            cx = bx + 3;\n            if (by < 23) { vy = -vy; by = 23; }\n            else if (acertou(cx, vy > 0 ? by + 6 : by + 1)) { vy = -vy; by += vy; }\n            /* raquete */\n            if (vy > 0 && by + 6 >= RAQ_Y && by + 6 <= RAQ_Y + 4 && bx + 6 >= rx && bx <= rx + 32) {\n                vy = -2;\n                cx = bx + 3 - rx;                  /* 0..32: onde bateu na raquete */\n                if (cx < 8) vx = -3;\n                else if (cx < 16) vx = -2;\n                else if (cx < 24) vx = 2;\n                else vx = 3;\n                sound_play(CH_PULSE2, 250, 10, 3);\n            }\n            if (by > 236) {                       /* perdeu a bola */\n                vidas--; hud();\n                sound_play(CH_TRIANGLE, 110, 15, 25);\n                if (vidas == 0) return 0;\n                presa = 1;\n                delay_frames(30);\n            }\n        }\n        if (restantes == 0) return 1;\n        desenhar();\n        wait_vblank();\n    }\n    return 0;\n}\n\nvoid tela(char* l1, char* l2) {\n    sprites_clear();\n    draw_text(9, 14, l1, PAL0);\n    draw_text(9, 17, l2, PAL0);\n    wait_vblank();\n    while (!key_pressed(BTN_START)) wait_vblank();\n}\n\nint main() {\n    graficos();\n    while (1) {\n        fase = 1; pontos = 0; vidas = 3;\n        montar_fase(); hud();\n        draw_text(11, 14, \"BREAKOUT\", PAL0);\n        draw_text(10, 17, \"APERTE START\", PAL0);\n        draw_text(4, 20, \"SETAS MOVEM, A LANCA\", PAL0);\n        while (!key_pressed(BTN_START)) wait_vblank();\n        while (1) {\n            montar_fase(); hud();\n            rx = 112; presa = 1;\n            if (!jogar()) break;\n            fase++;\n            sound_play(CH_PULSE1, 1047, 12, 20);\n        }\n        tela(\" FIM DE JOGO\", \"APERTE START\");\n    }\n    return 0;\n}\n"},{"caminho":"games/04-invasores.c","titulo":"Invasores","modo":"jogos","linguagem":"c","texto":"/* Título: Invasores\n * Modo: jogos\n * Nível: 3\n * Uma formação de 40 naves desce em direção ao planeta. Destrua todas\n * antes que cheguem ao chão. Disco bônus atravessa o topo de vez em quando.\n * Controles: ←/→ movem · A (X/Espaço) atira · START pausa.\n * Conceito-chave: a formação é desenhada no TILEMAP e se move com o SCROLL\n * de hardware (mover 40 naves custa só 2 escritas!). O placar fica parado\n * com split_set(). Coordenada da tela → coordenada do mapa: x_mapa = x - ox.\n * Arte e sons originais. Wakatta8bits — Prof. Dr. Eduardo Wenzel Brião.\n */\n#include <wakatta.h>\n\n#define COLS 8\n#define LINS 5\n#define COL0 4             /* coluna do tilemap da primeira nave */\n#define JOG_Y 208\n#define CHAO 27            /* linha do tilemap do chão */\n#define T_NAVE 128         /* 3 tipos x 2 metades: 128..133 */\n#define T_CHAO 134\n#define T_BOOM 135\n\nchar vivo[COLS * LINS];\nchar restam;\nchar topo;                 /* linha do tilemap da primeira fileira */\nint ox;                    /* deslocamento horizontal da formação (pixels) */\nchar dir;                  /* 1 = direita, 0 = esquerda */\nchar ritmo; char cont;\nint jx;                    /* jogador */\nint tx; int ty;            /* tiro do jogador (ty < 0: sem tiro) */\nint ex[3]; int ey[3];      /* tiros inimigos */\nint ux; char ux_ativo;     /* disco bônus */\nchar vidas;\nint pontos;\nchar onda;\nchar boom_c; char boom_l; char boom_t;   /* explosão a apagar */\n\nvoid graficos(void) {\n    video_mode(MODE_TILES | MODE_SPRITES);\n    palette_set(0, BLACK);\n    palette_set(1, WHITE); palette_set(2, YELLOW); palette_set(3, GRAY);       /* HUD */\n    palette_set(5, 0xE9); palette_set(6, 0xEC); palette_set(7, 0xE5);          /* naves tipo A */\n    palette_set(9, 0x89); palette_set(10, 0x8C); palette_set(11, 0x85);        /* tipo B */\n    palette_set(13, 0x59); palette_set(14, 0x5C); palette_set(15, 0x55);       /* tipo C / chão */\n    palette_set(17, 0x99); palette_set(18, WHITE); palette_set(19, 0x95);      /* jogador */\n    palette_set(21, RED); palette_set(22, YELLOW); palette_set(23, WHITE);     /* tiros, disco */\n    /* nave A: metade esquerda e direita (16 x 8) */\n    tile_from_text(128, \"00000111\" \"00011222\" \"00122122\" \"01222222\" \"11112111\" \"00110000\" \"01100000\" \"00000000\");\n    tile_from_text(129, \"11100000\" \"22211000\" \"22122100\" \"22222210\" \"11121111\" \"00001100\" \"00000110\" \"00000000\");\n    /* nave B */\n    tile_from_text(130, \"00100000\" \"00010001\" \"00111222\" \"01121211\" \"11122222\" \"10111111\" \"10100000\" \"00011000\");\n    tile_from_text(131, \"00000100\" \"10001000\" \"22211100\" \"11212110\" \"22222111\" \"11111101\" \"00000101\" \"00011000\");\n    /* nave C */\n    tile_from_text(132, \"00000011\" \"00001122\" \"00011212\" \"00011222\" \"00000110\" \"00001101\" \"00011000\" \"00000000\");\n    tile_from_text(133, \"11000000\" \"22110000\" \"21211000\" \"22211000\" \"01100000\" \"10110000\" \"00011000\" \"00000000\");\n    tile_from_text(T_CHAO, \"22222222\" \"11111111\" \"13131313\" \"31313131\" \"33333333\" \"33333333\" \"33333333\" \"33333333\");\n    tile_from_text(T_BOOM, \"10010010\" \"01000100\" \"00101000\" \"11000011\" \"00010100\" \"00100010\" \"01001001\" \"10000000\");\n    sprite_from_text(1, \"00000001\" \"00000012\" \"00000112\" \"01111222\" \"12222222\" \"12222222\" \"11111111\" \"00000000\");\n    sprite_from_text(2, \"10000000\" \"21000000\" \"21100000\" \"22211110\" \"22222221\" \"22222221\" \"11111111\" \"00000000\");\n    sprite_from_text(3, \"00011000\" \"00011000\" \"00011000\" \"00011000\" \"00011000\" \"00000000\" \"00000000\" \"00000000\");\n    sprite_from_text(4, \"00100000\" \"00010000\" \"00100000\" \"00010000\" \"00100000\" \"00010000\" \"00000000\" \"00000000\");\n    sprite_from_text(5, \"00000111\" \"00111222\" \"01212121\" \"11111111\" \"00110011\" \"00000000\" \"00000000\" \"00000000\");\n    sprite_from_text(6, \"11100000\" \"22211100\" \"12121210\" \"11111111\" \"11001100\" \"00000000\" \"00000000\" \"00000000\");\n}\n\nchar tipo_da_linha(char l) {\n    if (l == 0) return 2;\n    if (l < 3) return 1;\n    return 0;\n}\n\nvoid desenhar_nave(char c, char l, char linha_mapa) {\n    char t;\n    t = tipo_da_linha(l);\n    draw_tile(COL0 + c * 3, linha_mapa, T_NAVE + t * 2, t + 1);\n    draw_tile(COL0 + c * 3 + 1, linha_mapa, T_NAVE + t * 2 + 1, t + 1);\n}\n\nvoid apagar(char col, char lin) {\n    draw_tile(col, lin, ' ', PAL0);\n    draw_tile(col + 1, lin, ' ', PAL0);\n}\n\nvoid hud(void) {\n    draw_number(7, 0, pontos, 5, PAL0);\n    draw_number(19, 0, onda, 2, PAL0);\n    draw_number(29, 0, vidas, 1, PAL0);\n}\n\nvoid nova_onda(void) {\n    char c; char l; char i;\n    tilemap_fill(' ', PAL0);\n    draw_text(0, 0, \"PONTOS\", PAL0); draw_text(14, 0, \"ONDA\", PAL0); draw_text(23, 0, \"VIDAS\", PAL0);\n    for (i = 0; i < 64; i++) draw_tile(i, CHAO, T_CHAO, PAL3);   /* chão: padrão repetido, o scroll não aparece */\n    topo = 3 + onda; if (topo > 8) topo = 8;\n    for (l = 0; l < LINS; l++)\n        for (c = 0; c < COLS; c++) { vivo[l * COLS + c] = 1; desenhar_nave(c, l, topo + l * 2); }\n    restam = COLS * LINS;\n    ox = 0; dir = 1; cont = 0;\n    ty = -1; ex[0] = -1; ex[1] = -1; ex[2] = -1; ey[0] = 300; ey[1] = 300; ey[2] = 300;\n    ux_ativo = 0; boom_t = 0;\n    hud();\n}\n\n/* Desce a formação uma linha de tiles: desenha embaixo e apaga em cima. */\nvoid descer(void) {\n    char c; char l; char lin;\n    for (l = LINS; l > 0; l--)\n        for (c = 0; c < COLS; c++)\n            if (vivo[(l - 1) * COLS + c]) {\n                lin = topo + (l - 1) * 2;\n                desenhar_nave(c, l - 1, lin + 1);\n                apagar(COL0 + c * 3, lin);\n            }\n    topo++;\n}\n\n/* O tiro do jogador (em coordenadas de tela) acertou alguma nave? */\nchar acertar(int sx, int sy) {\n    int wx; char col; char lin; char c; char l;\n    wx = sx - ox;\n    if (wx < 0) return 0;\n    col = wx >> 3; lin = sy >> 3;\n    if (lin < topo || lin >= topo + LINS * 2) return 0;\n    if (((lin - topo) & 1) != 0) return 0;          /* linha vazia entre fileiras */\n    if (col < COL0) return 0;\n    c = (col - COL0) / 3;\n    if ((col - COL0) % 3 == 2 || c >= COLS) return 0;  /* espaço entre naves */\n    l = (lin - topo) >> 1;\n    if (!vivo[l * COLS + c]) return 0;\n    vivo[l * COLS + c] = 0;\n    restam--;\n    if (boom_t) apagar(boom_c, boom_l);\n    boom_c = COL0 + c * 3; boom_l = lin; boom_t = 8;\n    draw_tile(boom_c, lin, T_BOOM, PAL0); draw_tile(boom_c + 1, lin, T_BOOM, PAL0);\n    pontos += 10 * (tipo_da_linha(l) + 1);\n    hud();\n    sound_play(CH_NOISE, 1500, 12, 8);\n    return 1;\n}\n\nvoid inimigo_atira(void) {\n    char i; char c; char l;\n    for (i = 0; i < 3; i++) if (ey[i] > 240) break;\n    if (i == 3) return;\n    c = random_range(COLS);\n    for (l = LINS; l > 0; l--)\n        if (vivo[(l - 1) * COLS + c]) {\n            ex[i] = COL0 * 8 + c * 24 + 4 + ox;\n            ey[i] = (topo + (l - 1) * 2) * 8 + 8;\n            return;\n        }\n}\n\nchar jogar(void) {\n    char i;\n    while (1) {\n        if (key_pressed(BTN_START)) {\n            split_set(0); scroll_set(0, 0);\n            draw_text(13, 20, \"PAUSA\", PAL0);\n            wait_vblank();\n            while (!key_pressed(BTN_START)) wait_vblank();\n            draw_text(13, 20, \"     \", PAL0);\n            split_set(8);\n        }\n        /* jogador */\n        if (key_down(BTN_LEFT) && jx > 4) jx -= 2;\n        if (key_down(BTN_RIGHT) && jx < 236) jx += 2;\n        if (key_pressed(BTN_A) && ty < 0) { tx = jx + 4; ty = JOG_Y - 6; sound_play(CH_PULSE1, 900, 8, 4); sound_sweep(CH_PULSE1, 0xF0); }\n        if (ty >= 0) {\n            ty -= 5;\n            if (ty < 10) ty = -1;\n            else if (acertar(tx + 3, ty)) ty = -1;\n            else if (ux_ativo && collision_check(tx, ty, 8, 8, ux, 20, 16, 8)) {\n                ux_ativo = 0; ty = -1; pontos += 150; hud();\n                sound_play(CH_PULSE2, 1400, 14, 15);\n            }\n        }\n        /* formação: anda 1 pixel a cada \"ritmo\" quadros (mais rápida com menos naves) */\n        ritmo = restam / 5 + 1;\n        cont++;\n        if (cont >= ritmo) {\n            cont = 0;\n            if (dir) ox++; else ox--;\n            if (ox > 24 || ox < -24) {\n                dir = !dir;\n                descer();\n                sound_play(CH_TRIANGLE, 80 + topo * 4, 12, 6);\n                if (topo + LINS * 2 - 1 >= 25) return 0;     /* chegaram ao chão */\n            }\n            scroll_set((512 - ox) & 511, 0);\n        }\n        if (boom_t) { boom_t--; if (boom_t == 0) apagar(boom_c, boom_l); }\n        /* tiros inimigos */\n        if ((random() & 63) < onda + 1) inimigo_atira();\n        for (i = 0; i < 3; i++) {\n            if (ey[i] <= 240) {\n                ey[i] += 3;\n                if (collision_check(ex[i], ey[i], 4, 6, jx + 2, JOG_Y + 2, 12, 6)) {\n                    ey[i] = 300;\n                    vidas--; hud();\n                    sound_play(CH_NOISE, 300, 15, 30);\n                    sprite_hide(0); sprite_hide(1);\n                    delay_frames(45);\n                    if (vidas == 0) return 0;\n                }\n            }\n            sprite_set(4 + i, ex[i], ey[i], 4, 1);\n        }\n        /* disco bônus */\n        if (!ux_ativo && random_range(600) == 0) { ux_ativo = 1; ux = 0; }\n        if (ux_ativo) { ux += 2; if (ux > 240) ux_ativo = 0; }\n        if (ux_ativo) { sprite_set(7, ux, 20, 5, 1); sprite_set(8, ux + 8, 20, 6, 1); }\n        else { sprite_hide(7); sprite_hide(8); }\n        sprite_set(0, jx, JOG_Y, 1, 0);\n        sprite_set(1, jx + 8, JOG_Y, 2, 0);\n        sprite_set(2, tx, ty, 3, 1);\n        if (restam == 0) return 1;\n        wait_vblank();\n    }\n    return 0;\n}\n\nint main() {\n    graficos();\n    while (1) {\n        sprites_clear(); split_set(0); scroll_set(0, 0);\n        tilemap_fill(' ', PAL0);\n        draw_text(11, 6, \"INVASORES\", PAL0);\n        draw_tile(10, 10, 132, PAL3); draw_tile(11, 10, 133, PAL3); draw_text(13, 10, \"= 30\", PAL0);\n        draw_tile(10, 12, 130, PAL2); draw_tile(11, 12, 131, PAL2); draw_text(13, 12, \"= 20\", PAL0);\n        draw_tile(10, 14, 128, PAL1); draw_tile(11, 14, 129, PAL1); draw_text(13, 14, \"= 10\", PAL0);\n        draw_text(10, 19, \"APERTE START\", PAL0);\n        draw_text(3, 22, \"SETAS MOVEM, A ATIRA\", PAL0);\n        wait_vblank();\n        while (!key_pressed(BTN_START)) wait_vblank();\n        onda = 1; vidas = 3; pontos = 0; jx = 120;\n        while (1) {\n            nova_onda();\n            split_set(8);                    /* linha 0 (placar) não rola */\n            if (!jogar()) break;\n            onda++;\n            sound_play(CH_PULSE2, 1047, 12, 30);\n        }\n        split_set(0); scroll_set(0, 0); sprites_clear();\n        sound_play(CH_TRIANGLE, 100, 15, 50);\n        draw_text(11, 16, \"FIM DE JOGO\", PAL0);\n        draw_text(10, 18, \"APERTE START\", PAL0);\n        delay_frames(30);\n        while (!key_pressed(BTN_START)) wait_vblank();\n    }\n    return 0;\n}\n"},{"caminho":"games/05-labirinto.c","titulo":"Labirinto","modo":"jogos","linguagem":"c","texto":"/* Título: Labirinto\n * Modo: jogos\n * Nível: 2\n * Um labirinto novo a cada fase, gerado pelo algoritmo de busca em\n * profundidade (backtracking) com uma PILHA explícita. Pegue a chave e\n * chegue à porta antes do tempo acabar.\n * Controles: setas movem · START começa e pausa.\n * Conceitos: pilha, geração procedural, mapa em vetor, tiles, sprites.\n * Arte e sons originais. Wakatta8bits — Prof. Dr. Eduardo Wenzel Brião.\n */\n#include <wakatta.h>\n\n#define CW 15              /* células na horizontal */\n#define CH 13              /* células na vertical   */\n#define MW 31              /* mapa em tiles: 2*CW+1 */\n#define MH 27              /* 2*CH+1 */\n#define OY 2               /* linha do tilemap onde o mapa começa */\n#define T_PAREDE 128\n#define T_CHAO 129\n#define T_CHAVE 130\n#define T_PORTA 131\n\nchar mapa[MW * MH];        /* 1 = parede, 0 = livre */\nchar pilha[CW * CH];       /* índices de células (pilha do algoritmo) */\nchar px; char py;          /* jogador, em tiles */\nchar tem_chave;\nint tempo;\nchar fase;\nint pontos;\n\nvoid graficos(void) {\n    video_mode(MODE_TILES | MODE_SPRITES);\n    palette_set(0, 0x02);\n    palette_set(1, 0xC5); palette_set(2, 0xC9); palette_set(3, 0xC2);    /* parede */\n    palette_set(5, 0x03); palette_set(6, 0x05); palette_set(7, 0x02);    /* chão */\n    palette_set(9, YELLOW); palette_set(10, AMBER); palette_set(11, WHITE);\n    palette_set(13, WHITE); palette_set(14, YELLOW); palette_set(15, RED);\n    palette_set(17, 0x2B); palette_set(18, 0xF7); palette_set(19, BLACK); /* jogador */\n    tile_from_text(T_PAREDE,\n        \"11111112\" \"12222213\" \"12222213\" \"12222213\"\n        \"12222213\" \"12222213\" \"11111113\" \"23333333\");\n    tile_from_text(T_CHAO,\n        \"11111111\" \"11111111\" \"11121111\" \"11111111\"\n        \"11111111\" \"11111211\" \"11111111\" \"11111111\");\n    tile_from_text(T_CHAVE,\n        \"00000000\" \"01100000\" \"10010000\" \"10011111\"\n        \"10010101\" \"01100101\" \"00000000\" \"00000000\");\n    tile_from_text(T_PORTA,\n        \"00222200\" \"02111120\" \"21111112\" \"21111112\"\n        \"21111332\" \"21111112\" \"21111112\" \"22222222\");\n    sprite_from_text(1,\n        \"00111100\" \"01111110\" \"01313110\" \"01111110\"\n        \"00222200\" \"02222220\" \"02222220\" \"00200200\");\n}\n\n/* Gera o labirinto: começa com tudo parede e \"cava\" caminhos. */\nvoid gerar(void) {\n    int topo; int i;\n    char c; char x; char y; char viz[4]; char nv; char escolha;\n    for (i = 0; i < MW * MH; i++) mapa[i] = 1;\n    for (i = 0; i < CW * CH; i++) pilha[i] = 0;\n    /* pilha[] também serve de marca \"visitada\" via mapa da célula aberta */\n    topo = 0; pilha[0] = 0;\n    mapa[1 * MW + 1] = 0;\n    while (topo >= 0) {\n        c = pilha[topo];\n        x = c % CW; y = c / CW;\n        nv = 0;                                  /* vizinhos ainda não visitados */\n        if (x > 0      && mapa[(2 * y + 1) * MW + 2 * x - 1]) viz[nv++] = c - 1;\n        if (x < CW - 1 && mapa[(2 * y + 1) * MW + 2 * x + 3]) viz[nv++] = c + 1;\n        if (y > 0      && mapa[(2 * y - 1) * MW + 2 * x + 1]) viz[nv++] = c - CW;\n        if (y < CH - 1 && mapa[(2 * y + 3) * MW + 2 * x + 1]) viz[nv++] = c + CW;\n        if (nv == 0) { topo--; continue; }       /* beco sem saída: desempilha */\n        escolha = viz[random_range(nv)];\n        /* abre a parede entre as duas células e a nova célula */\n        mapa[(y + escolha / CW + 1) * MW + x + escolha % CW + 1] = 0;\n        mapa[(2 * (escolha / CW) + 1) * MW + 2 * (escolha % CW) + 1] = 0;\n        topo++;\n        pilha[topo] = escolha;                   /* empilha */\n    }\n}\n\nvoid desenhar_mapa(void) {\n    char x; char y; int i;\n    i = 0;\n    for (y = 0; y < MH; y++)\n        for (x = 0; x < MW; x++) {\n            if (mapa[i]) draw_tile(x, y + OY, T_PAREDE, PAL0);\n            else draw_tile(x, y + OY, T_CHAO, PAL1);\n            i++;\n        }\n}\n\nvoid hud(void) {\n    draw_number(5, 0, fase, 2, PAL2);\n    draw_number(15, 0, tempo / 60, 2, PAL2);\n    draw_number(26, 0, pontos, 5, PAL2);\n}\n\nchar jogar(void) {\n    char nx; char ny; char t; char passo;\n    int alvo_x; int alvo_y; int sx; int sy;\n    tilemap_fill(' ', PAL0);\n    draw_text(0, 0, \"FASE\", PAL2); draw_text(9, 0, \"TEMPO\", PAL2); draw_text(19, 0, \"PONTOS\", PAL2);\n    draw_text(8, 14, \"GERANDO...\", PAL2);\n    gerar();\n    desenhar_mapa();\n    draw_tile(MW - 2, OY + 1, T_CHAVE, PAL2);           /* chave no canto superior direito */\n    draw_tile(MW - 2, OY + MH - 2, T_PORTA, PAL3);      /* porta no canto inferior direito */\n    px = 1; py = 1; tem_chave = 0;\n    tempo = 60 * (40 - fase * 2); if (tempo < 60 * 15) tempo = 60 * 15;\n    sx = 8; sy = (OY + 1) * 8; passo = 0;\n    hud();\n    while (1) {\n        if (key_pressed(BTN_START)) {\n            draw_text(13, 1, \"PAUSA\", PAL2);\n            wait_vblank();\n            while (!key_pressed(BTN_START)) wait_vblank();\n            draw_text(13, 1, \"     \", PAL2);\n        }\n        alvo_x = px * 8; alvo_y = (py + OY) * 8;\n        if (sx == alvo_x && sy == alvo_y) {             /* parado num tile: aceita comando */\n            nx = px; ny = py;\n            if (key_down(BTN_LEFT)) nx--;\n            else if (key_down(BTN_RIGHT)) nx++;\n            else if (key_down(BTN_UP)) ny--;\n            else if (key_down(BTN_DOWN)) ny++;\n            if (!mapa[ny * MW + nx]) { px = nx; py = ny; }\n            t = vram_read(0x2000 + ((py + OY) << 6) + px);\n            if (t == T_CHAVE) {\n                tem_chave = 1; draw_tile(px, py + OY, T_CHAO, PAL1);\n                draw_tile(31, 0, T_CHAVE, PAL2);   /* mostra a chave no placar */\n                sound_play(CH_PULSE1, 1200, 12, 8);\n            }\n            if (t == T_PORTA && tem_chave) {\n                pontos += tempo / 6;\n                return 1;\n            }\n        }\n        /* anda 2 pixels por quadro até o tile de destino (movimento suave) */\n        if (sx < px * 8) sx += 2; if (sx > px * 8) sx -= 2;\n        if (sy < (py + OY) * 8) sy += 2; if (sy > (py + OY) * 8) sy -= 2;\n        sprite_set(0, sx, sy, 1, 0);\n        tempo--;\n        if ((tempo & 63) == 0) hud();\n        if (tempo == 0) return 0;\n        wait_vblank();\n    }\n    return 0;\n}\n\nint main() {\n    graficos();\n    while (1) {\n        sprites_clear();\n        tilemap_fill(' ', PAL0);\n        draw_text(11, 8, \"LABIRINTO\", PAL2);\n        draw_text(5, 12, \"PEGUE A CHAVE   E VA\", PAL2);\n        draw_tile(19, 12, T_CHAVE, PAL2);\n        draw_text(5, 14, \"ATE A PORTA\", PAL2);\n        draw_tile(17, 14, T_PORTA, PAL3);\n        draw_text(10, 18, \"APERTE START\", PAL2);\n        wait_vblank();\n        while (!key_pressed(BTN_START)) wait_vblank();\n        fase = 1; pontos = 0;\n        while (jogar()) {\n            sound_play(CH_PULSE2, 784, 12, 20);\n            fase++;\n        }\n        sprites_clear();\n        sound_play(CH_TRIANGLE, 110, 15, 40);\n        draw_text(10, 14, \" TEMPO ESGOTADO \", PAL2);\n        draw_text(10, 16, \"  APERTE START  \", PAL2);\n        delay_frames(30);\n        while (!key_pressed(BTN_START)) wait_vblank();\n    }\n    return 0;\n}\n"},{"caminho":"games/06-shooter.c","titulo":"Shooter vertical","modo":"jogos","linguagem":"c","texto":"/* Título: Shooter vertical\n * Modo: jogos\n * Nível: 3\n * Pilote a nave por um campo de estrelas que rola sem parar e destrua as\n * ondas inimigas. Pegue as cápsulas para ganhar tiro duplo.\n * Controles: setas movem · A (X/Espaço) atira · START pausa.\n * Conceitos: scroll vertical contínuo (o tilemap tem 480 linhas e \"dá a\n * volta\"), \"pool\" de objetos em vetores, movimento por tabela de seno.\n * Arte e sons originais. Wakatta8bits — Prof. Dr. Eduardo Wenzel Brião.\n */\n#include <wakatta.h>\n\n#define MAX_TIROS 6\n#define MAX_INIM 8\n\nint nx; int ny;                                  /* nave do jogador */\nint tx[MAX_TIROS]; int ty[MAX_TIROS];            /* tiros (ty < 0 = livre) */\nint ix[MAX_INIM]; int iy[MAX_INIM];              /* inimigos */\nchar ivivo[MAX_INIM]; char itipo[MAX_INIM]; char ifase[MAX_INIM]; int ibase[MAX_INIM];\nint cx; int cy; char capsula;                    /* power-up */\nchar duplo;\nint rolagem;\nchar vidas; int pontos; char invencivel;\nchar recarga;\nchar onda_cont;\n\n/* deslocamento lateral em zigue-zague (tabela pré-calculada, 32 passos) */\nconst char SENO[32] = {16, 19, 22, 25, 27, 29, 31, 32, 32, 32, 31, 29, 27, 25, 22, 19,\n                       16, 13, 10, 7, 5, 3, 1, 0, 0, 0, 1, 3, 5, 7, 10, 13};\n\nvoid graficos(void) {\n    int i;\n    video_mode(MODE_TILES | MODE_SPRITES);\n    palette_set(0, 0xB0);\n    palette_set(1, WHITE); palette_set(2, 0xB8); palette_set(3, 0xB4);         /* estrelas / HUD */\n    palette_set(17, 0x0D); palette_set(18, 0x9A); palette_set(19, 0x27);       /* jogador */\n    palette_set(21, YELLOW); palette_set(22, WHITE); palette_set(23, ORANGE);  /* tiros */\n    palette_set(25, 0xE8); palette_set(26, 0xEC); palette_set(27, 0x5A);       /* inimigo A */\n    palette_set(29, 0x38); palette_set(30, 0x3C); palette_set(31, RED);        /* inimigo B */\n    tile_from_text(128, \"00000000\" \"00000000\" \"00000000\" \"00010000\" \"00000000\" \"00000000\" \"00000000\" \"00000000\");\n    tile_from_text(129, \"00000000\" \"00000000\" \"00020000\" \"00212000\" \"00020000\" \"00000000\" \"00000000\" \"00000000\");\n    tile_from_text(130, \"00000000\" \"00000000\" \"00000000\" \"00000000\" \"00000000\" \"00000300\" \"00000000\" \"00000000\");\n    sprite_from_text(1, \"00000001\" \"00000012\" \"00000112\" \"00001122\" \"01011222\" \"11212212\" \"11222211\" \"33300333\");\n    sprite_from_text(2, \"10000000\" \"21000000\" \"21100000\" \"22110000\" \"22211010\" \"21221211\" \"11222211\" \"33300333\");\n    sprite_from_text(3, \"00011000\" \"00122100\" \"00122100\" \"00011000\" \"00011000\" \"00011000\" \"00000000\" \"00000000\");\n    sprite_from_text(4, \"01100110\" \"12211221\" \"12233221\" \"01222210\" \"00122100\" \"00011000\" \"00000000\" \"00000000\");\n    sprite_from_text(5, \"00111100\" \"01222210\" \"12233221\" \"12233221\" \"01222210\" \"01111110\" \"10011001\" \"10000001\");\n    sprite_from_text(6, \"00111100\" \"01122110\" \"11211211\" \"12222221\" \"12222221\" \"11211211\" \"01122110\" \"00111100\");\n    sprite_from_text(7, \"10000001\" \"01000010\" \"00100100\" \"00011000\" \"00011000\" \"00100100\" \"01000010\" \"10000001\");\n    /* céu estrelado: 64 x 60 tiles, estrelas espalhadas */\n    tilemap_fill(' ', PAL0);\n    for (i = 0; i < 260; i++) draw_tile(random_range(32), 1 + random_range(59), 128 + random_range(3), PAL0);\n}\n\nvoid hud(void) {\n    draw_number(7, 0, pontos, 5, PAL0);\n    draw_number(30, 0, vidas, 1, PAL0);\n}\n\nvoid nova_onda(void) {\n    char i; char tipo;\n    tipo = random_range(2);\n    for (i = 0; i < MAX_INIM; i++) {\n        ivivo[i] = 1; itipo[i] = tipo;\n        ibase[i] = 16 + random_range(190);\n        ix[i] = ibase[i];\n        iy[i] = -16 - i * 20;                    /* entram em fila */\n        ifase[i] = i * 4;\n    }\n    onda_cont++;\n}\n\nvoid atirar(void) {\n    char i; char n;\n    n = 0;\n    for (i = 0; i < MAX_TIROS && n < 1 + duplo; i++) {\n        if (ty[i] < 0) {\n            tx[i] = duplo ? nx + (n ? 10 : -2) : nx + 4;\n            ty[i] = ny - 6;\n            n++;\n        }\n    }\n    if (n) sound_play(CH_PULSE1, 1300, 6, 3);\n}\n\nchar jogar(void) {\n    char i; char j; char vivos;\n    nx = 120; ny = 200; vidas = 3; pontos = 0; duplo = 0; capsula = 0; invencivel = 60;\n    for (i = 0; i < MAX_TIROS; i++) ty[i] = -1;\n    onda_cont = 0;\n    nova_onda();\n    draw_text(0, 0, \"PONTOS\", PAL0); draw_text(24, 0, \"VIDAS\", PAL0);\n    hud();\n    split_set(8);\n    while (1) {\n        if (key_pressed(BTN_START)) {\n            draw_text(13, 1, \"PAUSA\", PAL0);\n            wait_vblank();\n            while (!key_pressed(BTN_START)) wait_vblank();\n            draw_text(13, 1, \"     \", PAL0);\n        }\n        /* rolagem: o tilemap tem 480 linhas; ao chegar a 0 volta a 479 */\n        rolagem--; if (rolagem < 0) rolagem = 479;\n        scroll_set(0, rolagem);\n        /* jogador */\n        if (key_down(BTN_LEFT) && nx > 2) nx -= 2;\n        if (key_down(BTN_RIGHT) && nx < 238) nx += 2;\n        if (key_down(BTN_UP) && ny > 24) ny -= 2;\n        if (key_down(BTN_DOWN) && ny < 224) ny += 2;\n        if (recarga) recarga--;\n        if (key_down(BTN_A) && recarga == 0) { atirar(); recarga = 8; }\n        /* tiros */\n        for (i = 0; i < MAX_TIROS; i++) {\n            if (ty[i] >= 0) { ty[i] -= 6; if (ty[i] < 8) ty[i] = -1; }\n            sprite_set(2 + i, tx[i], ty[i], 3, 1);\n        }\n        /* inimigos */\n        vivos = 0;\n        for (i = 0; i < MAX_INIM; i++) {\n            if (!ivivo[i]) { sprite_hide(10 + i); continue; }\n            vivos++;\n            iy[i] += 1 + itipo[i];\n            ifase[i]++;\n            ix[i] = ibase[i] + SENO[(ifase[i] >> 1) & 31] - 16;\n            if (iy[i] > 240) { iy[i] = -16; ibase[i] = 16 + random_range(190); }\n            for (j = 0; j < MAX_TIROS; j++) {\n                if (ty[j] >= 0 && collision_check(tx[j] + 3, ty[j], 2, 6, ix[i], iy[i], 8, 8)) {\n                    ivivo[i] = 0; ty[j] = -1;\n                    pontos += 10 + itipo[i] * 10; hud();\n                    sound_play(CH_NOISE, 1800, 12, 8);\n                    if (!capsula && random_range(8) == 0) { capsula = 1; cx = ix[i]; cy = iy[i]; }\n                }\n            }\n            if (ivivo[i] && !invencivel && collision_check(nx + 3, ny + 2, 10, 5, ix[i], iy[i], 8, 8)) {\n                ivivo[i] = 0;\n                vidas--; hud(); duplo = 0;\n                sound_play(CH_NOISE, 200, 15, 40);\n                if (vidas == 0) return 0;\n                invencivel = 90;\n            }\n            if (iy[i] < 8) sprite_hide(10 + i);           /* não cobre o placar */\n            else sprite_set(10 + i, ix[i], iy[i], 4 + itipo[i], 2 + itipo[i]);\n        }\n        if (vivos == 0) nova_onda();\n        /* cápsula de tiro duplo */\n        if (capsula) {\n            cy++;\n            if (cy > 240) capsula = 0;\n            if (collision_check(nx, ny, 16, 8, cx, cy, 8, 8)) { capsula = 0; duplo = 1; sound_play(CH_PULSE2, 1568, 12, 12); }\n            sprite_set(20, cx, cy, 6, 1);\n        } else sprite_hide(20);\n        /* jogador pisca enquanto invencível */\n        if (invencivel) invencivel--;\n        if (invencivel & 4) { sprite_hide(0); sprite_hide(1); }\n        else { sprite_set(0, nx, ny, 1, 0); sprite_set(1, nx + 8, ny, 2, 0); }\n        wait_vblank();\n    }\n    return 0;\n}\n\nint main() {\n    graficos();\n    while (1) {\n        sprites_clear(); split_set(0); scroll_set(0, 0);\n        draw_text(7, 8, \"SHOOTER VERTICAL\", PAL0);\n        draw_text(10, 14, \"APERTE START\", PAL0);\n        draw_text(4, 18, \"SETAS MOVEM  A ATIRA\", PAL0);\n        draw_text(4, 20, \"PEGUE    : TIRO DUPLO\", PAL0);\n        sprite_set(20, 80, 160, 6, 1);          /* mostra a cápsula */\n        wait_vblank();\n        while (!key_pressed(BTN_START)) wait_vblank();\n        draw_text(7, 8, \"                \", PAL0);\n        draw_text(10, 14, \"            \", PAL0);\n        draw_text(4, 18, \"                    \", PAL0);\n        draw_text(4, 20, \"                     \", PAL0);\n        jogar();\n        split_set(0); scroll_set(0, 0); sprites_clear();\n        draw_text(11, 12, \"FIM DE JOGO\", PAL0);\n        draw_text(10, 15, \"APERTE START\", PAL0);\n        sound_play(CH_TRIANGLE, 98, 15, 50);\n        delay_frames(30);\n        while (!key_pressed(BTN_START)) wait_vblank();\n        draw_text(11, 12, \"           \", PAL0);\n        draw_text(10, 15, \"            \", PAL0);\n    }\n    return 0;\n}\n"},{"caminho":"games/07-nave.c","titulo":"Nave na caverna","modo":"jogos","linguagem":"c","texto":"/* Título: Nave na caverna\n * Modo: jogos\n * Nível: 3\n * A nave voa por uma caverna sem fim. Segure A para acelerar o motor e\n * subir; solte para cair. Pegue os cristais e não encoste nas paredes.\n * Controles: A (X/Espaço) ou ↑ sobe · START começa e pausa.\n * Conceitos: scroll horizontal contínuo, tilemap como BUFFER CIRCULAR\n * (64 colunas: a coluna que sai pela esquerda é redesenhada à direita),\n * física com velocidade em \"subpixels\" (posição × 16), colisão lendo a VRAM.\n * Arte e sons originais. Wakatta8bits — Prof. Dr. Eduardo Wenzel Brião.\n */\n#include <wakatta.h>\n\n#define T_ROCHA 128\n#define T_BORDA_C 129      /* borda de cima da rocha (teto) */\n#define T_BORDA_B 130      /* borda de baixo (chão) */\n#define T_CRISTAL 131\n#define NAVE_X 48\n\nint camera;                /* pixels percorridos */\nchar proxima_col;          /* próxima coluna do tilemap a gerar (0..63) */\nchar teto; char chao;      /* linhas (tiles) da caverna na coluna atual */\nchar largura;\nint y16;  int vy;          /* posição vertical × 16 e velocidade (subpixels) */\nunsigned int distancia;\nint pontos;\nint recorde;\n\nvoid graficos(void) {\n    video_mode(MODE_TILES | MODE_SPRITES);\n    palette_set(0, 0x01);\n    palette_set(1, 0x24); palette_set(2, 0x27); palette_set(3, 0x21);          /* rocha */\n    palette_set(5, WHITE); palette_set(6, YELLOW); palette_set(7, GRAY);        /* HUD */\n    palette_set(9, 0xA9); palette_set(10, 0xAD); palette_set(11, 0xA5);        /* cristal */\n    palette_set(17, 0x0D); palette_set(18, 0xC9); palette_set(19, 0x29);       /* nave */\n    tile_from_text(T_ROCHA, \"11111111\" \"11131111\" \"11111111\" \"13111113\" \"11111111\" \"11111311\" \"11311111\" \"11111111\");\n    tile_from_text(T_BORDA_C, \"11111111\" \"11131111\" \"11111111\" \"31113111\" \"22122212\" \"02200220\" \"00000000\" \"00000000\");\n    tile_from_text(T_BORDA_B, \"00000000\" \"00000000\" \"00220000\" \"02122022\" \"21112211\" \"11111111\" \"13111311\" \"11111111\");\n    tile_from_text(T_CRISTAL, \"00011000\" \"00122100\" \"01223210\" \"12233221\" \"12233221\" \"01222210\" \"00122100\" \"00011000\");\n    sprite_from_text(1, \"00000000\" \"11000000\" \"12211100\" \"12222211\" \"11222222\" \"33111111\" \"03300000\" \"00000000\");\n    sprite_from_text(2, \"00000000\" \"00000000\" \"00000000\" \"11110000\" \"22221110\" \"11111100\" \"00000000\" \"00000000\");\n    sprite_from_text(3, \"00000000\" \"00000000\" \"00000000\" \"00000000\" \"03300000\" \"30000000\" \"00000000\" \"00000000\");\n}\n\n/* Gera uma coluna inteira da caverna (linhas 2..29) na coluna c do tilemap. */\nvoid gerar_coluna(char c) {\n    char l; char t;\n    /* passeio aleatório do teto, com largura que diminui aos poucos */\n    t = random_range(3);\n    if (t == 0 && teto > 3) teto--;\n    if (t == 2 && teto + largura < 28) teto++;\n    chao = teto + largura;\n    for (l = 2; l < 30; l++) {\n        if (l < teto) draw_tile(c, l, T_ROCHA, PAL0);\n        else if (l == teto) draw_tile(c, l, T_BORDA_C, PAL0);\n        else if (l == chao) draw_tile(c, l, T_BORDA_B, PAL0);\n        else if (l > chao) draw_tile(c, l, T_ROCHA, PAL0);\n        else draw_tile(c, l, ' ', PAL0);\n    }\n    if (random_range(12) == 0) draw_tile(c, teto + 1 + random_range(largura - 1), T_CRISTAL, PAL2);\n}\n\nchar tile_na_tela(int sx, int sy) {\n    int wx;\n    wx = (sx + camera) & 511;                     /* tela → mundo (o mapa tem 512 px) */\n    return vram_read(0x2000 + ((sy >> 3) << 6) + (wx >> 3));\n}\n\nvoid hud(void) {\n    draw_number(10, 0, distancia, 5, PAL1);\n    draw_number(26, 0, pontos, 5, PAL1);\n}\n\nchar jogar(void) {\n    char i; char t; int sy; char vel;\n    tilemap_fill(' ', PAL0);\n    draw_text(0, 0, \"DISTANCIA\", PAL1); draw_text(19, 0, \"PONTOS\", PAL1);\n    teto = 6; largura = 18;\n    for (i = 0; i < 40; i++) gerar_coluna(i);\n    proxima_col = 40;\n    camera = 0; distancia = 0; pontos = 0;\n    y16 = 120 * 16; vy = 0; vel = 1;\n    split_set(16);\n    hud();\n    while (1) {\n        if (key_pressed(BTN_START)) {\n            draw_text(13, 1, \"PAUSA\", PAL1);\n            wait_vblank();\n            while (!key_pressed(BTN_START)) wait_vblank();\n            draw_text(13, 1, \"     \", PAL1);\n        }\n        /* física: gravidade puxa, motor empurra; velocidade limitada */\n        if (key_down(BTN_A) || key_down(BTN_UP)) { vy -= 3; sound_play(CH_NOISE, 90, 3, 2); }\n        else vy += 2;\n        if (vy > 32) vy = 32;\n        if (vy < -32) vy = -32;\n        y16 += vy;\n        sy = y16 >> 4;\n        /* avança a câmera; a cada 8 px uma coluna nova entra pela direita */\n        camera += vel;\n        if ((camera & 7) < vel) {\n            gerar_coluna(proxima_col);\n            proxima_col = (proxima_col + 1) & 63;\n            distancia++;\n            if ((distancia & 127) == 0 && largura > 9) largura--;     /* aperta a caverna */\n            if ((distancia & 7) == 0) hud();\n        }\n        if (distancia > 600) vel = 2;\n        scroll_set(camera & 511, 0);\n        /* colisão: 3 pontos da nave */\n        t = tile_na_tela(NAVE_X + 14, sy + 4);\n        if (t == T_CRISTAL) {\n            pontos += 50; hud();\n            sound_play(CH_PULSE1, 1760, 12, 6);\n            draw_tile(((NAVE_X + 14 + camera) & 511) >> 3, (sy + 4) >> 3, ' ', PAL0);\n        } else if (t != ' ' && t != 0) return 0;\n        t = tile_na_tela(NAVE_X + 2, sy + 2);\n        if (t == T_ROCHA || t == T_BORDA_C || t == T_BORDA_B) return 0;\n        t = tile_na_tela(NAVE_X + 2, sy + 6);\n        if (t == T_ROCHA || t == T_BORDA_C || t == T_BORDA_B) return 0;\n        if (sy < 16 || sy > 232) return 0;\n        sprite_set(0, NAVE_X, sy, 1, 0);\n        sprite_set(1, NAVE_X + 8, sy, 2, 0);\n        if (key_down(BTN_A) || key_down(BTN_UP)) sprite_set(2, NAVE_X - 8 + (timer() & 1), sy, 3, 0);\n        else sprite_hide(2);\n        wait_vblank();\n    }\n    return 0;\n}\n\nint main() {\n    graficos();\n    recorde = 0;\n    while (1) {\n        sprites_clear(); split_set(0); scroll_set(0, 0);\n        tilemap_fill(' ', PAL0);\n        draw_text(8, 8, \"NAVE NA CAVERNA\", PAL1);\n        draw_text(4, 13, \"SEGURE A OU CIMA: SOBE\", PAL1);\n        draw_text(4, 15, \"SOLTE: A NAVE CAI\", PAL1);\n        draw_text(4, 17, \"PEGUE OS CRISTAIS\", PAL1);\n        draw_tile(22, 17, T_CRISTAL, PAL2);\n        draw_text(10, 21, \"APERTE START\", PAL1);\n        draw_text(10, 25, \"RECORDE\", PAL1); draw_number(18, 25, recorde, 5, PAL1);\n        wait_vblank();\n        while (!key_pressed(BTN_START)) wait_vblank();\n        jogar();\n        sound_play(CH_NOISE, 150, 15, 40);\n        sound_play(CH_TRIANGLE, 90, 15, 40);\n        sprite_hide(0); sprite_hide(1); sprite_hide(2);\n        if (distancia + pontos > recorde) recorde = distancia + pontos;\n        delay_frames(60);\n    }\n    return 0;\n}\n"},{"caminho":"games/08-plataforma.c","titulo":"Plataforma","modo":"jogos","linguagem":"c","texto":"/* Título: Plataforma\n * Modo: jogos\n * Nível: 3\n * Pegue todas as moedas da tela; então a porta se abre. Cuidado com os\n * espinhos e com os besouros. Duas fases.\n * Controles: ←/→ andam · A (X/Espaço) pula · START pausa.\n * Conceitos: gravidade e pulo com velocidade em subpixels (× 16), colisão\n * do personagem com o mapa (cantos da caixa), mapa da fase como texto,\n * inimigos com \"inteligência\" simples (viram na borda da plataforma).\n * Arte e sons originais. Wakatta8bits — Prof. Dr. Eduardo Wenzel Brião.\n */\n#include <wakatta.h>\n\n#define L 32               /* colunas do mapa */\n#define T_BLOCO 128\n#define T_PLAT 129\n#define T_MOEDA 130\n#define T_PORTA 131\n#define T_ESPINHO 132\n#define T_PORTA_F 133\n#define GRAVIDADE 3\n#define PULO -58\n\n/* '#' bloco · '=' plataforma · 'o' moeda · 'D' porta · '^' espinho · 'P' início · 'B' besouro */\nconst char FASE1[] =\n    \"################################\"\n    \"#..............................#\"\n    \"#..............................#\"\n    \"#..o.......................o...#\"\n    \"#=====..................=====..#\"\n    \"#..............o...............#\"\n    \"#...........=======............#\"\n    \"#..............................#\"\n    \"#....o.................o.......#\"\n    \"#..=====.............=====.....#\"\n    \"#..............................#\"\n    \"#.........o.......o............#\"\n    \"#.......==============.........#\"\n    \"#..............................#\"\n    \"#..............................#\"\n    \"#..o.....................o.....#\"\n    \"#=====...B...........B..=====..#\"\n    \"#.....=================........#\"\n    \"#..............................#\"\n    \"#..............................#\"\n    \"#.D..............o.............#\"\n    \"#####.........=======..........#\"\n    \"#..............................#\"\n    \"#..............................#\"\n    \"#P.........B.........o.........#\"\n    \"##########^^^^^^^#######^^^#####\"\n    \"################################\";\nconst char FASE2[] =\n    \"################################\"\n    \"#..............................#\"\n    \"#.............o................#\"\n    \"#............===...............#\"\n    \"#..o.....................o..D..#\"\n    \"#====..........B......=========#\"\n    \"#.......=================......#\"\n    \"#..............................#\"\n    \"#..........o.......o...........#\"\n    \"#..==..==========^====....==...#\"\n    \"#..............................#\"\n    \"#.o..........................o.#\"\n    \"#===.......B........B.......===#\"\n    \"#......====================....#\"\n    \"#..............................#\"\n    \"#..............o...............#\"\n    \"#.....o.....=======.....o......#\"\n    \"#....===...............===.....#\"\n    \"#..............................#\"\n    \"#..........B......B............#\"\n    \"#.......==================.....#\"\n    \"#..o...........................#\"\n    \"#=====.........o...........o...#\"\n    \"#..........=======......=====..#\"\n    \"#P.............................#\"\n    \"####^^^^#######^^^^^#######^^^##\"\n    \"################################\";\n\n#define LINHAS 27\n#define OY 3               /* a fase começa na linha 3 do tilemap */\n#define MAXB 4\n\nchar mapa[L * LINHAS];\nint px; int py16; int pvy; char no_chao; char olhando; char passo;\nint bx[MAXB]; int by[MAXB]; char bdir[MAXB]; char nb;\nchar moedas; char vidas; int pontos; char fase;\nint inicio_x; int inicio_y;\nchar porta_c; char porta_l;\n\nvoid graficos(void) {\n    video_mode(MODE_TILES | MODE_SPRITES);\n    palette_set(0, 0xA4);\n    palette_set(1, 0x25); palette_set(2, 0x28); palette_set(3, 0x22);       /* blocos */\n    palette_set(5, 0x75); palette_set(6, 0x79); palette_set(7, 0x24);       /* plataformas */\n    palette_set(9, YELLOW); palette_set(10, 0x4D); palette_set(11, AMBER);  /* moeda */\n    palette_set(13, WHITE); palette_set(14, GRAY); palette_set(15, 0x24);   /* HUD, espinho, porta */\n    palette_set(17, 0x17); palette_set(18, 0x2C); palette_set(19, 0xB3);    /* jogador: boné/camisa, pele, calça */\n    palette_set(21, 0xD7); palette_set(22, 0xDB); palette_set(23, BLACK);   /* besouro */\n    tile_from_text(T_BLOCO, \"11111112\" \"12222213\" \"12222213\" \"12222213\" \"11111113\" \"12213333\" \"12213222\" \"23333333\");\n    tile_from_text(T_PLAT, \"22222222\" \"12121212\" \"11111111\" \"13111311\" \"03333330\" \"00000000\" \"00000000\" \"00000000\");\n    tile_from_text(T_MOEDA, \"00111100\" \"01222210\" \"12233221\" \"12232221\" \"12232221\" \"12233221\" \"01222210\" \"00111100\");\n    tile_from_text(T_PORTA, \"00333300\" \"03111130\" \"31111113\" \"31111113\" \"31112213\" \"31111113\" \"31111113\" \"33333333\");\n    tile_from_text(T_ESPINHO, \"00000000\" \"00100100\" \"00100100\" \"01210121\" \"01210121\" \"12221222\" \"12221222\" \"33333333\");\n    tile_from_text(T_PORTA_F, \"00333300\" \"03333330\" \"33233233\" \"33233233\" \"33333333\" \"33233233\" \"33233233\" \"33333333\");\n    /* personagem 8x16: cabeça (1), corpo parado (2), corpo andando (3) */\n    sprite_from_text(1, \"00111100\" \"01111110\" \"00222200\" \"02232300\" \"02222200\" \"00222000\" \"01111100\" \"11211110\");\n    sprite_from_text(2, \"11211110\" \"11111111\" \"21111112\" \"01111100\" \"01111100\" \"01101100\" \"01101100\" \"03303300\");\n    sprite_from_text(3, \"11211110\" \"11111111\" \"21111112\" \"01111100\" \"01111110\" \"11000110\" \"33000011\" \"00000033\");\n    sprite_from_text(4, \"00000000\" \"00111100\" \"01212110\" \"12121211\" \"11111111\" \"11111111\" \"03033030\" \"30300303\");\n    sprite_from_text(5, \"00000000\" \"00111100\" \"01212110\" \"12121211\" \"11111111\" \"11111111\" \"30300303\" \"03033030\");\n}\n\nchar solido(int x, int y) {\n    char t;\n    if (x < 0 || x > 255) return 1;\n    y = (y >> 3) - OY;\n    if (y < 0) return 1;\n    if (y >= LINHAS) return 0;\n    t = mapa[y * L + (x >> 3)];\n    return t == '#' || t == '=';\n}\n\nchar em(int x, int y) {\n    y = (y >> 3) - OY;\n    if (y < 0 || y >= LINHAS) return '.';\n    return mapa[y * L + (x >> 3)];\n}\n\nvoid hud(void) {\n    draw_number(7, 0, pontos, 5, PAL3);\n    draw_number(20, 0, moedas, 2, PAL3);\n    draw_number(29, 0, vidas, 1, PAL3);\n}\n\nvoid carregar_fase(void) {\n    char c; char l; char t; int i;\n    char* f;\n    f = fase == 1 ? FASE1 : FASE2;\n    tilemap_fill(' ', PAL0);\n    draw_text(0, 0, \"PONTOS\", PAL3); draw_text(13, 0, \"MOEDAS\", PAL3); draw_text(23, 0, \"VIDAS\", PAL3);\n    moedas = 0; nb = 0; i = 0;\n    for (l = 0; l < LINHAS; l++)\n        for (c = 0; c < L; c++) {\n            t = f[i];\n            if (t == 'P') { inicio_x = c * 8; inicio_y = (l + OY) * 8 - 8; t = '.'; }\n            if (t == 'B') { if (nb < MAXB) { bx[nb] = c * 8; by[nb] = (l + OY) * 8; bdir[nb] = nb & 1; nb++; } t = '.'; }\n            mapa[i] = t;\n            if (t == '#') draw_tile(c, l + OY, T_BLOCO, PAL0);\n            else if (t == '=') draw_tile(c, l + OY, T_PLAT, PAL1);\n            else if (t == 'o') { draw_tile(c, l + OY, T_MOEDA, PAL2); moedas++; }\n            else if (t == '^') draw_tile(c, l + OY, T_ESPINHO, PAL3);\n            else if (t == 'D') { draw_tile(c, l + OY, T_PORTA_F, PAL3); porta_c = c; porta_l = l + OY; }\n            i++;\n        }\n    hud();\n}\n\nvoid renascer(void) {\n    px = inicio_x; py16 = inicio_y * 16; pvy = 0; olhando = 0;\n}\n\n/* 0 = continua, 1 = passou de fase, 2 = perdeu vida */\nchar quadro(void) {\n    int py; int nx; char i; char t;\n    py = py16 >> 4;\n    /* andar */\n    nx = px;\n    if (key_down(BTN_LEFT)) { nx = px - 2; olhando = FLIP_H; passo++; }\n    else if (key_down(BTN_RIGHT)) { nx = px + 2; olhando = 0; passo++; }\n    else passo = 0;\n    if (!solido(nx, py) && !solido(nx + 7, py) && !solido(nx, py + 15) && !solido(nx + 7, py + 15)\n        && !solido(nx, py + 8) && !solido(nx + 7, py + 8)) px = nx;\n    /* pular e cair */\n    if (key_pressed(BTN_A) && no_chao) { pvy = PULO; sound_play(CH_PULSE1, 520, 10, 6); sound_sweep(CH_PULSE1, 20); }\n    if (!key_down(BTN_A) && pvy < -20) pvy = -20;          /* pulo mais baixo se soltar cedo */\n    pvy += GRAVIDADE; if (pvy > 64) pvy = 64;\n    py16 += pvy;\n    py = py16 >> 4;\n    no_chao = 0;\n    if (pvy > 0 && (solido(px + 1, py + 16) || solido(px + 6, py + 16))) {\n        py = ((py + 16) & 0xFFF8) - 16; py16 = py << 4; pvy = 0; no_chao = 1;\n    }\n    if (pvy < 0 && (solido(px + 1, py) || solido(px + 6, py))) {\n        py = (py & 0xFFF8) + 8; py16 = py << 4; pvy = 0;\n    }\n    /* o que tem onde o personagem está? */\n    t = em(px + 4, py + 8);\n    if (t == 'o' || em(px + 4, py + 2) == 'o') {\n        if (t != 'o') py = py - 6;\n        mapa[(((py + 8) >> 3) - OY) * L + ((px + 4) >> 3)] = '.';\n        draw_tile((px + 4) >> 3, (py + 8) >> 3, ' ', PAL0);\n        moedas--; pontos += 100; hud();\n        sound_play(CH_PULSE2, 1319, 10, 6);\n        if (moedas == 0) { draw_tile(porta_c, porta_l, T_PORTA, PAL3); sound_play(CH_PULSE1, 1047, 12, 20); }\n        py = py16 >> 4;\n    }\n    if (em(px + 4, py + 15) == '^' || em(px + 2, py + 15) == '^' || em(px + 6, py + 15) == '^') return 2;\n    if (moedas == 0 && em(px + 4, py + 8) == 'D') return 1;\n    if (py > 240) return 2;\n    /* besouros */\n    for (i = 0; i < nb; i++) {\n        nx = bdir[i] ? bx[i] + 1 : bx[i] - 1;\n        /* vira se bater na parede ou se o chão acabar */\n        if (solido(bdir[i] ? nx + 7 : nx, by[i]) || !solido(bdir[i] ? nx + 7 : nx, by[i] + 8)) bdir[i] = !bdir[i];\n        else bx[i] = nx;\n        sprite_set(2 + i, bx[i], by[i], 4 + ((timer() >> 3) & 1), (bdir[i] ? 0 : FLIP_H) | 1);\n        if (collision_check(px + 1, py + 2, 6, 14, bx[i], by[i] + 2, 8, 6)) {\n            if (pvy > 0 && py + 12 < by[i]) {                 /* pisou em cima: derrota o besouro */\n                bx[i] = -100; by[i] = -100; pontos += 200; hud(); pvy = -40;\n                sound_play(CH_NOISE, 2500, 12, 6);\n            } else return 2;\n        }\n    }\n    sprite_set(0, px, py, 1, olhando);\n    sprite_set(1, px, py + 8, (passo & 8) ? 3 : 2, olhando);\n    return 0;\n}\n\nint main() {\n    char r;\n    graficos();\n    while (1) {\n        sprites_clear();\n        tilemap_fill(' ', PAL0);\n        draw_text(11, 7, \"PLATAFORMA\", PAL3);\n        draw_text(5, 12, \"PEGUE TODAS AS MOEDAS\", PAL3);\n        draw_tile(27, 12, T_MOEDA, PAL2);\n        draw_text(5, 14, \"E SAIA PELA PORTA\", PAL3);\n        draw_tile(23, 14, T_PORTA, PAL3);\n        draw_text(5, 16, \"PULE SOBRE OS BESOUROS\", PAL3);\n        draw_text(10, 21, \"APERTE START\", PAL3);\n        sprite_set(2, 216, 128, 4, 1);          /* mostra um besouro */\n        wait_vblank();\n        while (!key_pressed(BTN_START)) wait_vblank();\n        fase = 1; vidas = 3; pontos = 0;\n        sprites_clear();\n        carregar_fase(); renascer();\n        while (1) {\n            if (key_pressed(BTN_START)) {\n                draw_text(13, 1, \"PAUSA\", PAL3);\n                wait_vblank();\n                while (!key_pressed(BTN_START)) wait_vblank();\n                draw_text(13, 1, \"     \", PAL3);\n            }\n            r = quadro();\n            wait_vblank();\n            if (r == 1) {\n                sound_play(CH_PULSE1, 784, 12, 30);\n                delay_frames(40);\n                fase++;\n                if (fase > 2) break;\n                sprites_clear(); carregar_fase(); renascer();\n            }\n            if (r == 2) {\n                vidas--; hud();\n                sound_play(CH_TRIANGLE, 110, 15, 30);\n                delay_frames(50);\n                if (vidas == 0) break;\n                renascer();\n            }\n        }\n        sprites_clear();\n        draw_text(9, 12, fase > 2 ? \" VOCE VENCEU! \" : \" FIM DE JOGO  \", PAL3);\n        draw_text(9, 14, \" APERTE START \", PAL3);\n        delay_frames(30);\n        while (!key_pressed(BTN_START)) wait_vblank();\n    }\n    return 0;\n}\n"},{"caminho":"games/09-wakatta-bros.c","titulo":"WAKATTA BROS","modo":"jogos","linguagem":"c","texto":"/* Título: WAKATTA BROS\n * Modo: jogos\n * Nível: 4\n * Jogo de plataforma com rolagem lateral, ORIGINAL, inspirado nos clássicos\n * de 8 bits. Kenta precisa atravessar a fase 1-1 até o mastro, desviando\n * dos Kuromarus (ou pulando sobre eles), juntando moedas e acertando os\n * blocos W por baixo. Personagens, arte, fase e música são originais.\n *\n * Controles: ←/→ andam · B (Z) segurado corre · A (X/Espaço) pula\n *            (segure para pular mais alto) · START começa e pausa.\n *\n * Conceitos de arquitetura e programação mostrados aqui:\n *  - METATILES 16×16: cada letra do mapa da fase vira 4 tiles de 8×8.\n *  - Tilemap como BUFFER CIRCULAR: a fase tem 128 metatiles (2048 px), mas o\n *    tilemap só 64 tiles (512 px). Cada coluna nova é desenhada logo antes\n *    de entrar na tela, por cima de uma que já saiu (coluna & 63).\n *  - Trabalho dividido entre quadros: cada coluna é desenhada em 2 metades\n *    para nenhum quadro passar de 29 868 ciclos.\n *  - Câmera = SCROLL_X; placar parado com split_set(16).\n *  - Física em subpixels: posição Y × 16, posição X × 2.\n *  - Sprites 16×16 montados com 4 sprites 8×8 (espelhados com FLIP_H).\n *  - \"Spawn\" de inimigos quando a coluna deles é desenhada.\n *  - Música (sequenciador da biblioteca, canal Pulse 2) e efeitos sonoros.\n * O mapa da fase foi desenhado com tools/fase_wakatta_bros.py.\n * Wakatta8bits — Desenvolvido por Prof. Dr. Eduardo Wenzel Brião.\n */\n#include <wakatta.h>\n\n#define MW 128             /* largura da fase em metatiles */\n#define MH 14              /* altura da fase em metatiles  */\n#define OY 16              /* a fase começa 16 px abaixo do topo (placar) */\n#define CAM_MAX 1792       /* (128 - 16) × 16 */\n#define POSTE_X 1927       /* x do mastro (coluna 120 × 16 + 7): linha de chegada */\n#define MAXI 4             /* inimigos ativos ao mesmo tempo */\n#define GRAV 3\n#define PULO -72\n#define PULO_CORRENDO -80\n\n/* Legenda: . vazio  # chão  B tijolo  W bloco-W (moeda)  K bloco duro\n *          c moeda  G Kuromaru  | mastro  T topo do mastro  ~ nuvem  w arbusto */\nconst char NIVEL[] =\n    \"................................................................................................................................\"\n    \"................................................................................................................................\"\n    \"...~...............~...............~...............~...............~...............~...............~...............~....T.......\"\n    \"...........~...............~...............~...............~...............~...............~...............~............|.......\"\n    \"..................W......................................cccccc....................................................K....|.......\"\n    \"........................................................BBBBBBBB..................................................KK....|.......\"\n    \".................................................................................................................KKK....|.......\"\n    \".........................................ccc.........G.............................................ccc..........KKKK....|.......\"\n    \"............W...BWBWB...........................BBBWBBBB..........WWW..................K..K....................KKKKK....|.......\"\n    \"..............................K...K...................................................KK..KK..................KKKKKK....|.......\"\n    \"........................K.....K...K..................................................KKK..KKK................KKKKKKK....|.......\"\n    \"........w...........G.w.K.....K.G.K.........G.G.............G.G.............w.G.G...KKKK..KKKKG........GwG..KKKKKKKK....K.......\"\n    \"######################################..##############################...###############..######..##############################\"\n    \"######################################..##############################...###############..######..##############################\";\n\nint melodia[] = {\n    NOTE_C5, 8, NOTE_E5, 8, NOTE_G5, 8, NOTE_E5, 8, NOTE_F5, 8, NOTE_A5, 8, NOTE_G5, 16,\n    NOTE_E5, 8, NOTE_C5, 8, NOTE_D5, 8, NOTE_E5, 8, NOTE_D5, 16, REST, 8,\n    NOTE_G4, 8, NOTE_C5, 8, NOTE_E5, 8, NOTE_G5, 8, NOTE_A5, 8, NOTE_G5, 8, NOTE_E5, 16,\n    NOTE_F5, 8, NOTE_E5, 8, NOTE_D5, 8, NOTE_B4, 8, NOTE_C5, 24, REST, 16,\n    0, 0\n};\nint fanfarra[] = {\n    NOTE_G4, 6, NOTE_C5, 6, NOTE_E5, 6, NOTE_G5, 12, NOTE_E5, 6, NOTE_G5, 24, REST, 10, 0, 0\n};\n\nchar mapa[MW * MH];        /* cópia da fase na RAM (blocos e moedas mudam) */\nint cam;                   /* câmera: x do canto esquerdo da tela no mundo */\nchar prox_col;             /* próxima coluna de metatiles a desenhar */\nchar meia;                 /* 0: desenhar linhas 0-6 da coluna; 1: linhas 7-13 */\nint px2;                   /* x do jogador × 2 (meio pixel) */\nint py16;                  /* y do jogador × 16 */\nint pvx; int pvy;          /* velocidades: X em meios pixels, Y em 1/16 px */\nchar no_chao; char olhando; char passos;\nint ix[MAXI]; int iy[MAXI]; char idir[MAXI]; char iest[MAXI];   /* inimigos */\nint mx; int my; char mt;   /* moeda que salta do bloco W (sprite) */\nunsigned int pontos;\nchar moedas; char vidas; int tempo; char subtempo;\n\n/* ------------------------------------------------------------ gráficos */\nvoid graficos(void) {\n    video_mode(MODE_TILES | MODE_SPRITES);\n    palette_set(0, SKY);\n    palette_set(1, 0x2A); palette_set(2, 0x26); palette_set(3, 0x22);     /* PAL0: terra e tijolos */\n    palette_set(5, 0x49); palette_set(6, 0x37); palette_set(7, 0x23);     /* PAL1: bloco W, moedas */\n    palette_set(9, 0x77); palette_set(10, 0x7B); palette_set(11, 0x73);   /* PAL2: grama, arbusto, mastro */\n    palette_set(13, WHITE); palette_set(14, 0xAD); palette_set(15, GRAY); /* PAL3: nuvens e placar */\n    palette_set(17, 0x17); palette_set(18, 0x2C); palette_set(19, 0xB3);  /* Kenta */\n    palette_set(21, 0xD3); palette_set(22, WHITE); palette_set(23, BLACK);/* Kuromaru */\n    palette_set(25, 0x37); palette_set(26, 0x49); palette_set(27, 0x4D);  /* moeda */\n    palette_set(29, YELLOW); palette_set(30, WHITE); palette_set(31, 0x77);/* bandeira */\n    /* Kenta parado (sprites 1-4) */\n    sprite_from_text(1, \"00000111\" \"00001111\" \"00003332\" \"00033322\" \"00033222\" \"00003322\" \"00000022\" \"00000111\");\n    sprite_from_text(2, \"11100000\" \"11111110\" \"22200000\" \"32222000\" \"32222200\" \"22222000\" \"22220000\" \"31100000\");\n    sprite_from_text(3, \"00011111\" \"00111113\" \"00221133\" \"00220333\" \"00000333\" \"00003330\" \"00033330\" \"00000000\");\n    sprite_from_text(4, \"33111000\" \"33311100\" \"33331220\" \"33333220\" \"00333000\" \"00033300\" \"00033330\" \"00000000\");\n    /* Kenta andando (5-8) */\n    sprite_from_text(5, \"00000111\" \"00001111\" \"00003332\" \"00033322\" \"00033222\" \"00003322\" \"00000022\" \"00000111\");\n    sprite_from_text(6, \"11100000\" \"11111110\" \"22200000\" \"32222000\" \"32222200\" \"22222000\" \"22220000\" \"31110000\");\n    sprite_from_text(7, \"00001111\" \"00022113\" \"00022033\" \"00000333\" \"00003333\" \"00033330\" \"00333000\" \"00000000\");\n    sprite_from_text(8, \"33112200\" \"33312200\" \"33330000\" \"33333000\" \"33333300\" \"00033330\" \"00000333\" \"00000000\");\n    /* Kenta pulando (9-12) */\n    sprite_from_text(9, \"02200111\" \"02201111\" \"01103332\" \"01133322\" \"00133222\" \"00113322\" \"00011122\" \"00001111\");\n    sprite_from_text(10, \"11100000\" \"11111110\" \"22200000\" \"32222000\" \"32222200\" \"22222000\" \"22220000\" \"31100000\");\n    sprite_from_text(11, \"00000111\" \"00000133\" \"00000333\" \"00000333\" \"00003333\" \"00033330\" \"00000000\" \"00000000\");\n    sprite_from_text(12, \"33111022\" \"33311122\" \"33333110\" \"33333000\" \"00033300\" \"00003330\" \"00033300\" \"00000000\");\n    /* Kuromaru (13-16) */\n    sprite_from_text(13, \"00000111\" \"00011111\" \"00111111\" \"01112111\" \"01112211\" \"11112321\" \"11112221\" \"11111111\");\n    sprite_from_text(14, \"11100000\" \"11111000\" \"11111100\" \"11121110\" \"11221110\" \"12321111\" \"12221111\" \"11111111\");\n    sprite_from_text(15, \"11111111\" \"01111111\" \"00111111\" \"00011111\" \"00003330\" \"00033330\" \"00000000\" \"00000000\");\n    sprite_from_text(16, \"11111111\" \"11111110\" \"11111100\" \"11111000\" \"03330000\" \"03333000\" \"00000000\" \"00000000\");\n    /* Kuromaru achatado (17-20) */\n    sprite_from_text(17, \"00000000\" \"00000000\" \"00000000\" \"00000000\" \"00000000\" \"00000000\" \"00000000\" \"00000000\");\n    sprite_from_text(18, \"00000000\" \"00000000\" \"00000000\" \"00000000\" \"00000000\" \"00000000\" \"00000000\" \"00000000\");\n    sprite_from_text(19, \"00000000\" \"00000000\" \"00011111\" \"01112211\" \"11111111\" \"11111111\" \"03333300\" \"00000000\");\n    sprite_from_text(20, \"00000000\" \"00000000\" \"11111000\" \"11221110\" \"11111111\" \"11111111\" \"00333330\" \"00000000\");\n    /* moeda que salta (21) */\n    sprite_from_text(21, \"00111100\" \"01222210\" \"12233221\" \"12232221\" \"12232221\" \"12233221\" \"01222210\" \"00111100\");\n    /* bandeira (22-23) */\n    sprite_from_text(22, \"22222222\" \"23333333\" \"23331113\" \"23313331\" \"23333113\" \"23331333\" \"23331113\" \"22222222\");\n    sprite_from_text(23, \"00000000\" \"22220000\" \"33332222\" \"33333332\" \"33333332\" \"33333332\" \"33322220\" \"22200000\");\n    /* chão (128-131) */\n    tile_from_text(128, \"11111111\" \"12222223\" \"12222223\" \"12222223\" \"33333333\" \"12223122\" \"12223122\" \"33333333\");\n    tile_from_text(129, \"11111113\" \"12222223\" \"12222223\" \"12222223\" \"33333333\" \"22223122\" \"22223122\" \"33333333\");\n    tile_from_text(130, \"11111111\" \"12222223\" \"12222223\" \"12222223\" \"33333333\" \"12223122\" \"12223122\" \"33333333\");\n    tile_from_text(131, \"11111113\" \"12222223\" \"12222223\" \"12222223\" \"33333333\" \"22223122\" \"22223122\" \"33333333\");\n    /* grama sobre o chão (132-133) */\n    tile_from_text(132, \"00000000\" \"00020000\" \"00212002\" \"02111202\" \"21111121\" \"11111111\" \"11311111\" \"33333333\");\n    tile_from_text(133, \"00000000\" \"00020000\" \"00212000\" \"12111202\" \"11111121\" \"11111111\" \"11113111\" \"33333333\");\n    /* tijolo (134-137) */\n    tile_from_text(134, \"33333333\" \"11111113\" \"12222223\" \"12222223\" \"33333333\" \"11131111\" \"22231222\" \"22231222\");\n    tile_from_text(135, \"33333333\" \"11111113\" \"12222223\" \"12222223\" \"33333333\" \"11131111\" \"22231222\" \"22231222\");\n    tile_from_text(136, \"33333333\" \"11111113\" \"12222223\" \"12222223\" \"33333333\" \"11131111\" \"22231222\" \"33333333\");\n    tile_from_text(137, \"33333333\" \"11111113\" \"12222223\" \"12222223\" \"33333333\" \"11131111\" \"22231222\" \"33333333\");\n    /* bloco W (138-141) */\n    tile_from_text(138, \"33333333\" \"31111111\" \"31211111\" \"31111111\" \"31122112\" \"31122112\" \"31122112\" \"31122112\");\n    tile_from_text(139, \"33333333\" \"11111113\" \"11111213\" \"11111113\" \"21122113\" \"21122113\" \"21122113\" \"21122113\");\n    tile_from_text(140, \"31112211\" \"31112211\" \"31111221\" \"31111221\" \"31111111\" \"31211111\" \"31111111\" \"33333333\");\n    tile_from_text(141, \"22112113\" \"22112113\" \"11121113\" \"11121113\" \"11111113\" \"11111213\" \"11111113\" \"33333333\");\n    /* bloco usado (142-145) */\n    tile_from_text(142, \"33333333\" \"32222222\" \"32322222\" \"32222222\" \"32222222\" \"32222222\" \"32222222\" \"32222222\");\n    tile_from_text(143, \"33333333\" \"22222223\" \"22222323\" \"22222223\" \"22222223\" \"22222223\" \"22222223\" \"22222223\");\n    tile_from_text(144, \"32222222\" \"32222222\" \"32222222\" \"32222222\" \"32222222\" \"32322222\" \"32222222\" \"33333333\");\n    tile_from_text(145, \"22222223\" \"22222223\" \"22222223\" \"22222223\" \"22222223\" \"22222323\" \"22222223\" \"33333333\");\n    /* bloco duro (146-149) */\n    tile_from_text(146, \"11111111\" \"12222222\" \"12111111\" \"12122222\" \"12122222\" \"12122222\" \"12122222\" \"12122222\");\n    tile_from_text(147, \"11111113\" \"22222233\" \"11111233\" \"22222233\" \"22222233\" \"22222233\" \"22222233\" \"22222233\");\n    tile_from_text(148, \"12122222\" \"12122222\" \"12122222\" \"12122222\" \"12122222\" \"12333333\" \"13333333\" \"33333333\");\n    tile_from_text(149, \"22222233\" \"22222233\" \"22222233\" \"22222233\" \"22222233\" \"33333333\" \"33333333\" \"33333333\");\n    /* moeda (150-153) */\n    tile_from_text(150, \"00000000\" \"00000111\" \"00001222\" \"00012233\" \"00012322\" \"00122321\" \"00122321\" \"00122321\");\n    tile_from_text(151, \"00000000\" \"11100000\" \"22210000\" \"33221000\" \"22321000\" \"12232100\" \"12232100\" \"12232100\");\n    tile_from_text(152, \"00122321\" \"00122321\" \"00122321\" \"00012322\" \"00012233\" \"00001222\" \"00000111\" \"00000000\");\n    tile_from_text(153, \"12232100\" \"12232100\" \"12232100\" \"22321000\" \"33221000\" \"22210000\" \"11100000\" \"00000000\");\n    /* nuvem (154-157) */\n    tile_from_text(154, \"00000000\" \"00000111\" \"00011111\" \"00111111\" \"01111111\" \"11111111\" \"11111111\" \"11111111\");\n    tile_from_text(155, \"00000000\" \"11000000\" \"11110000\" \"11111000\" \"11111100\" \"11111110\" \"11111111\" \"11111111\");\n    tile_from_text(156, \"11121111\" \"01222222\" \"00122222\" \"00000000\" \"00000000\" \"00000000\" \"00000000\" \"00000000\");\n    tile_from_text(157, \"12111111\" \"22222110\" \"22222100\" \"00000000\" \"00000000\" \"00000000\" \"00000000\" \"00000000\");\n    /* arbusto (158-161) */\n    tile_from_text(158, \"00000000\" \"00000000\" \"00000000\" \"00000000\" \"00000000\" \"00000000\" \"00000000\" \"00000011\");\n    tile_from_text(159, \"00000000\" \"00000000\" \"00000000\" \"00000000\" \"00000000\" \"00000000\" \"00000000\" \"11000000\");\n    tile_from_text(160, \"00011122\" \"00122222\" \"01222112\" \"12221112\" \"12212222\" \"12222222\" \"12222222\" \"33333333\");\n    tile_from_text(161, \"22110000\" \"22221000\" \"22222100\" \"22122210\" \"22111221\" \"22222221\" \"22222221\" \"33333333\");\n    /* mastro (162-165) */\n    tile_from_text(162, \"00000001\" \"00000001\" \"00000001\" \"00000001\" \"00000001\" \"00000001\" \"00000001\" \"00000001\");\n    tile_from_text(163, \"10000000\" \"10000000\" \"10000000\" \"10000000\" \"10000000\" \"10000000\" \"10000000\" \"10000000\");\n    tile_from_text(164, \"00000001\" \"00000001\" \"00000001\" \"00000001\" \"00000001\" \"00000001\" \"00000001\" \"00000001\");\n    tile_from_text(165, \"10000000\" \"10000000\" \"10000000\" \"10000000\" \"10000000\" \"10000000\" \"10000000\" \"10000000\");\n    /* topo do mastro (166-169) */\n    tile_from_text(166, \"00000000\" \"00000000\" \"00000000\" \"00000000\" \"00000000\" \"00000000\" \"00000011\" \"00000122\");\n    tile_from_text(167, \"00000000\" \"00000000\" \"00000000\" \"00000000\" \"00000000\" \"00000000\" \"11000000\" \"22100000\");\n    tile_from_text(168, \"00000122\" \"00000011\" \"00000001\" \"00000001\" \"00000001\" \"00000001\" \"00000001\" \"00000001\");\n    tile_from_text(169, \"22100000\" \"11000000\" \"10000000\" \"10000000\" \"10000000\" \"10000000\" \"10000000\" \"10000000\");\n}\n\n/* Desenha o metatile da coluna mc, linha r (4 tiles) no tilemap circular. */\nvoid meta(char mc, char r) {\n    char t; char b; char pal; char col; char lin;\n    t = mapa[(r << 7) + mc];\n    col = (mc << 1) & 63;\n    lin = 2 + (r << 1);\n    pal = PAL0;\n    if (t == '#') {\n        if (r == 0 || mapa[((r - 1) << 7) + mc] != '#') {        /* superfície: grama */\n            draw_tile(col, lin, 132, PAL2); draw_tile(col + 1, lin, 133, PAL2);\n            draw_tile(col, lin + 1, 130, PAL0); draw_tile(col + 1, lin + 1, 131, PAL0);\n            return;\n        }\n        b = 128;\n    }\n    else if (t == 'B') b = 134;\n    else if (t == 'W') { b = 138; pal = PAL1; }\n    else if (t == 'U') b = 142;\n    else if (t == 'K') b = 146;\n    else if (t == 'c') { b = 150; pal = PAL1; }\n    else if (t == '~') { b = 154; pal = PAL3; }\n    else if (t == 'w') { b = 158; pal = PAL2; }\n    else if (t == '|') { b = 162; pal = PAL2; }\n    else if (t == 'T') { b = 166; pal = PAL2; }\n    else {                                                       /* vazio */\n        draw_tile(col, lin, ' ', PAL0); draw_tile(col + 1, lin, ' ', PAL0);\n        draw_tile(col, lin + 1, ' ', PAL0); draw_tile(col + 1, lin + 1, ' ', PAL0);\n        return;\n    }\n    draw_tile(col, lin, b, pal);         draw_tile(col + 1, lin, b + 1, pal);\n    draw_tile(col, lin + 1, b + 2, pal); draw_tile(col + 1, lin + 1, b + 3, pal);\n}\n\n/* Cria um inimigo (se houver vaga) na posição de mundo (x, y). */\nvoid criar_inimigo(int x, int y) {\n    char i;\n    for (i = 0; i < MAXI; i++)\n        if (iest[i] == 0) { ix[i] = x; iy[i] = y; idir[i] = 0; iest[i] = 1; return; }\n}\n\n/* Desenha metade de uma coluna e cria os inimigos que estiverem nela. */\nvoid desenhar_meia_coluna(char mc, char parte) {\n    char r; char r0;\n    r0 = parte ? 7 : 0;\n    for (r = r0; r < r0 + 7; r++) {\n        if (mapa[(r << 7) + mc] == 'G') {\n            mapa[(r << 7) + mc] = '.';\n            criar_inimigo(mc << 4, OY + (r << 4));\n        }\n        meta(mc, r);\n    }\n}\n\n/* ------------------------------------------------------------ colisão */\nchar solido_t(char t) {\n    return t == '#' || t == 'B' || t == 'W' || t == 'U' || t == 'K';\n}\n\nchar tile_mundo(int x, int y) {\n    if (y < OY) return '.';\n    y = (y - OY) >> 4;\n    if (y >= MH) return '.';\n    if (x < 0) return 'K';\n    return mapa[(y << 7) + (x >> 4)];\n}\n\nchar solido(int x, int y) {\n    return solido_t(tile_mundo(x, y));\n}\n\n/* ------------------------------------------------------------ sprites 16x16 */\nvoid sprite16(char s, int x, int y, char t, char at) {\n    if (at & FLIP_H) {\n        sprite_set(s, x + 8, y, t, at);     sprite_set(s + 1, x, y, t + 1, at);\n        sprite_set(s + 2, x + 8, y + 8, t + 2, at); sprite_set(s + 3, x, y + 8, t + 3, at);\n    } else {\n        sprite_set(s, x, y, t, at);         sprite_set(s + 1, x + 8, y, t + 1, at);\n        sprite_set(s + 2, x, y + 8, t + 2, at); sprite_set(s + 3, x + 8, y + 8, t + 3, at);\n    }\n}\n\nvoid esconder16(char s) {\n    sprite_hide(s); sprite_hide(s + 1); sprite_hide(s + 2); sprite_hide(s + 3);\n}\n\n/* Escreve na TELA (não no mapa): soma a coluna da câmera, pois o tilemap rola. */\nvoid texto(char col, char lin, char* s) {\n    draw_text(((cam >> 3) + col) & 63, lin, s, PAL3);\n}\n\n/* ------------------------------------------------------------ placar */\nvoid hud_fixo(void) {\n    draw_text(1, 0, \"KENTA\", PAL3);\n    draw_text(10, 0, \"MOEDAS\", PAL3);\n    draw_text(18, 0, \"MUNDO\", PAL3);\n    draw_text(25, 0, \"TEMPO\", PAL3);\n    draw_text(19, 1, \"1-1\", PAL3);\n}\n\nvoid hud(void) {\n    draw_number(1, 1, pontos, 6, PAL3);\n    draw_tile(11, 1, 'X', PAL3);\n    draw_number(12, 1, moedas, 2, PAL3);\n    draw_number(26, 1, tempo, 3, PAL3);\n}\n\nvoid ganhar_moeda(void) {\n    moedas++;\n    pontos += 200;\n    if (moedas == 100) { moedas = 0; vidas++; sound_play(CH_TRIANGLE, NOTE_C5, 15, 20); }\n    sound_envelope(CH_PULSE1, 0);\n    sound_play(CH_PULSE1, NOTE_B5, 10, 4);\n}\n\n/* ------------------------------------------------------------ fase */\nvoid preparar_fase(void) {\n    int i; char c;\n    for (i = 0; i < MW * MH; i++) mapa[i] = NIVEL[i];\n    for (i = 0; i < MAXI; i++) iest[i] = 0;\n    sprites_clear();\n    tilemap_fill(' ', PAL0);\n    hud_fixo();\n    cam = 0; scroll_set(0, 0);\n    for (c = 0; c < 17; c++) { desenhar_meia_coluna(c, 0); desenhar_meia_coluna(c, 1); }\n    prox_col = 17; meia = 0;\n    px2 = 48 * 2; py16 = (OY + 11 * 16) * 16; pvx = 0; pvy = 0; olhando = 0;\n    tempo = 300; subtempo = 0; mt = 0;\n    hud();\n}\n\n/* Kenta bateu a cabeça no metatile na posição (x, y) do mundo. */\nvoid cabecada(int x, int y) {\n    char c; char r; char t;\n    c = x >> 4; r = (y - OY) >> 4;\n    t = mapa[(r << 7) + c];\n    if (t == 'W') {\n        mapa[(r << 7) + c] = 'U'; meta(c, r);\n        ganhar_moeda();\n        mx = c << 4; my = OY + (r << 4) - 12; mt = 16;       /* moeda salta */\n        hud();\n    } else if (t == 'B') {\n        mapa[(r << 7) + c] = '.'; meta(c, r);\n        pontos += 50; hud();\n        sound_play(CH_NOISE, 900, 12, 6);\n    } else sound_play(CH_TRIANGLE, NOTE_C3, 12, 3);\n}\n\n/* Um quadro de jogo. Devolve 0 = continua, 1 = morreu, 2 = chegou ao mastro. */\nchar passo_jogo(void) {\n    int px; int py; int nx2; int nx; char i; int sx; char t; int lim;\n    /* ---------- horizontal: aceleração, atrito, corrida ---------- */\n    lim = key_down(BTN_B) ? 6 : 3;\n    if (key_down(BTN_RIGHT)) { if (pvx < lim) pvx++; olhando = 0; }\n    else if (key_down(BTN_LEFT)) { if (pvx > -lim) pvx--; olhando = FLIP_H; }\n    else if (no_chao) { if (pvx > 0) pvx--; if (pvx < 0) pvx++; }\n    if (pvx > lim) pvx--;\n    if (pvx < -lim) pvx++;\n    nx2 = px2 + pvx;\n    nx = nx2 >> 1;\n    py = py16 >> 4;\n    if (nx < cam) { nx = cam; nx2 = cam << 1; pvx = 0; }\n    if (nx > 2016) { nx = 2016; nx2 = 4032; pvx = 0; }   /* fim da fase */\n    if (pvx > 0 && (solido(nx + 13, py + 1) || solido(nx + 13, py + 15))) { pvx = 0; nx2 = px2; }\n    if (pvx < 0 && (solido(nx + 2, py + 1) || solido(nx + 2, py + 15))) { pvx = 0; nx2 = px2; }\n    px2 = nx2;\n    px = px2 >> 1;\n    /* ---------- vertical: pulo, gravidade, chão e teto ---------- */\n    if (key_pressed(BTN_A) && no_chao) {\n        pvy = (pvx > 4 || pvx < -4) ? PULO_CORRENDO : PULO;\n        sound_envelope(CH_PULSE1, 0);\n        sound_play(CH_PULSE1, 330, 9, 8); sound_sweep(CH_PULSE1, 25);\n    }\n    if (!key_down(BTN_A) && pvy < -24) pvy = -24;        /* soltou o botão: pulo baixo */\n    pvy += GRAV; if (pvy > 72) pvy = 72;\n    py16 += pvy;\n    py = py16 >> 4;\n    no_chao = 0;\n    if (pvy > 0 && (solido(px + 3, py + 16) || solido(px + 12, py + 16))) {\n        py = ((py + 16 - OY) & 0xFFF0) + OY - 16; py16 = py << 4; pvy = 0; no_chao = 1;\n    }\n    if (pvy < 0 && (solido(px + 4, py) || solido(px + 11, py))) {\n        cabecada(px + 8, py);\n        py = ((py - OY) & 0xFFF0) + OY + 16; py16 = py << 4; pvy = 0;\n    }\n    if (py > 232) return 1;                              /* caiu no buraco */\n    /* ---------- moedas e mastro ---------- */\n    t = tile_mundo(px + 8, py + 8);\n    if (t == 'c') {\n        mapa[((((py + 8) - OY) >> 4) << 7) + ((px + 8) >> 4)] = '.';\n        meta((px + 8) >> 4, ((py + 8) - OY) >> 4);\n        ganhar_moeda(); hud();\n    }\n    if (px + 8 >= POSTE_X) return 2;                     /* encostou no mastro (em qualquer altura) */\n    /* ---------- câmera ---------- */\n    if (px - cam > 112) { cam = px - 112; if (cam > CAM_MAX) cam = CAM_MAX; }\n    scroll_set(cam & 511, 0);\n    /* coluna nova à direita (desenhada em duas metades) */\n    if (prox_col < MW && (cam >> 4) + 17 >= prox_col) {\n        desenhar_meia_coluna(prox_col, meia);\n        if (meia) { meia = 0; prox_col++; } else meia = 1;\n    }\n    /* ---------- inimigos ---------- */\n    for (i = 0; i < MAXI; i++) {\n        if (iest[i] == 0) { esconder16(8 + i * 4); continue; }\n        sx = ix[i] - cam;\n        if (iest[i] > 1) {                               /* achatado: some depois de 30 quadros */\n            iest[i]--;\n            if (iest[i] == 1) { iest[i] = 0; esconder16(8 + i * 4); continue; }\n            sprite_hide(8 + i * 4); sprite_hide(9 + i * 4);\n            sprite_set(10 + i * 4, sx, iy[i] + 8, 19, 1); sprite_set(11 + i * 4, sx + 8, iy[i] + 8, 20, 1);\n            continue;\n        }\n        if (sx < -32 || iy[i] > 240) { iest[i] = 0; esconder16(8 + i * 4); continue; }\n        if (sx < 272 && (timer() & 1)) {                 /* anda meio pixel por quadro */\n            if (idir[i]) { if (solido(ix[i] + 16, iy[i] + 8)) idir[i] = 0; else ix[i]++; }\n            else { if (solido(ix[i] - 1, iy[i] + 8)) idir[i] = 1; else ix[i]--; }\n        }\n        if (!solido(ix[i] + 4, iy[i] + 16) && !solido(ix[i] + 11, iy[i] + 16)) iy[i] += 2;   /* cai */\n        sx = ix[i] - cam;\n        sprite16(8 + i * 4, sx, iy[i], 13, ((timer() >> 3) & 1) ? (FLIP_H | 1) : 1);\n        if (collision_check(px + 3, py + 2, 10, 14, ix[i] + 1, iy[i] + 4, 14, 10)) {\n            if (pvy > 0 && py + 10 < iy[i] + 6) {            /* pisou em cima */\n                iest[i] = 31; pvy = -48;\n                pontos += 100; hud();\n                sound_play(CH_NOISE, 2600, 13, 6);\n            } else return 1;\n        }\n    }\n    /* ---------- moeda saltando do bloco ---------- */\n    if (mt) { mt--; my -= 2; sprite_set(7, mx + 4 - cam, my, 21, 2); } else sprite_hide(7);\n    /* ---------- desenha Kenta ---------- */\n    if (!no_chao) t = 9;\n    else if (pvx != 0) { passos++; t = (passos & 4) ? 5 : 1; }\n    else t = 1;\n    sprite16(0, px - cam, py, t, olhando);\n    /* ---------- relógio ---------- */\n    subtempo++;\n    if (subtempo == 24) { subtempo = 0; tempo--; hud(); if (tempo == 0) return 1; }\n    return 0;\n}\n\nvoid morrer(void) {\n    int y; int v; int x;\n    music_stop();\n    sound_play(CH_TRIANGLE, NOTE_C4, 15, 12);\n    x = (px2 >> 1) - cam; y = py16 >> 4; v = -6;\n    delay_frames(20);\n    while (y < 250) {                       /* pulinho e queda para fora da tela */\n        y += v; v++;\n        if (v > 6) v = 6;\n        sprite16(0, x, y, 9, olhando | BEHIND);\n        if (y > 239) esconder16(0);\n        wait_vblank();\n    }\n    sound_play(CH_TRIANGLE, NOTE_G3, 15, 30);\n    delay_frames(40);\n}\n\nvoid vitoria(void) {\n    int x; int y;\n    music_play(fanfarra, 0);\n    x = POSTE_X - 13 - cam; y = py16 >> 4;\n    if (y < 48) y = 48;\n    if (y > OY + 10 * 16) y = OY + 10 * 16;\n    sprite_set(5, POSTE_X - 15 - cam, 56, 22, 3); sprite_set(6, POSTE_X - 7 - cam, 56, 23, 3);\n    pontos += (OY + 10 * 16 - y) * 20;      /* mais alto no mastro, mais pontos */\n    while (y < OY + 10 * 16) {              /* desce pelo mastro */\n        y += 2;\n        sprite16(0, x, y, 1, FLIP_H);\n        wait_vblank();\n    }\n    while (tempo > 0) {                     /* tempo restante vira pontos */\n        tempo--; pontos += 50;\n        if ((tempo & 3) == 0) { hud(); sound_play(CH_PULSE1, 1800, 6, 1); }\n        wait_vblank();\n    }\n    hud();\n    texto(9, 8, \"FASE COMPLETA!\");\n    texto(8, 10, \"OBRIGADO, KENTA!\");\n    delay_frames(180);\n}\n\nvoid titulo(void) {\n    char c;\n    music_stop();\n    sprites_clear();\n    tilemap_fill(' ', PAL0);\n    scroll_set(0, 0);\n    for (c = 0; c < 64; c++) { mapa[(12 << 7) + c] = '#'; mapa[(13 << 7) + c] = '#'; }\n    for (c = 0; c < 16; c++) { meta(c, 12); meta(c, 13); }\n    for (c = 6; c < 26; c++) { draw_tile(c, 4, 134, PAL0); draw_tile(c, 10, 134, PAL0); }\n    draw_text(7, 6, \"W A K A T T A\", PAL1);\n    draw_text(11, 8, \"B R O S\", PAL1);\n    draw_text(10, 14, \"APERTE START\", PAL3);\n    draw_text(4, 18, \"SETAS ANDAM   A PULA\", PAL3);\n    draw_text(4, 19, \"B SEGURADO CORRE\", PAL3);\n    draw_text(3, 22, \"JOGO ORIGINAL WAKATTA8BITS\", PAL3);\n    draw_text(3, 23, \"PROF. DR. EDUARDO W. BRIAO\", PAL3);\n    sprite16(0, 40, OY + 11 * 16, 1, 0);\n    sprite16(8, 200, OY + 11 * 16, 13, FLIP_H | 1);\n    hud_fixo(); hud();\n    wait_vblank();\n    while (!key_pressed(BTN_START)) wait_vblank();\n}\n\nint main() {\n    char r;\n    graficos();\n    pontos = 0; moedas = 0; tempo = 300;\n    while (1) {\n        titulo();\n        pontos = 0; moedas = 0; vidas = 3;\n        while (vidas > 0) {\n            preparar_fase();\n            split_set(16);\n            draw_text(10, 7, \"MUNDO 1-1\", PAL3);\n            draw_text(11, 9, \"VIDAS\", PAL3); draw_number(17, 9, vidas, 1, PAL3);\n            delay_frames(90);\n            draw_text(10, 7, \"         \", PAL3);\n            draw_text(11, 9, \"       \", PAL3);\n            music_play(melodia, 1);\n            while (1) {\n                if (key_pressed(BTN_START)) {\n                    music_stop();\n                    texto(13, 6, \"PAUSA\");\n                    wait_vblank();\n                    while (!key_pressed(BTN_START)) wait_vblank();\n                    texto(13, 6, \"     \");\n                    music_play(melodia, 1);\n                }\n                r = passo_jogo();\n                wait_vblank();\n                if (r) break;\n            }\n            if (r == 2) { vitoria(); break; }\n            morrer();\n            vidas--;\n        }\n        music_stop();\n        split_set(0);\n        if (vidas == 0) {\n            sprites_clear();\n            tilemap_fill(' ', PAL0);\n            scroll_set(0, 0);\n            hud_fixo(); hud();\n            draw_text(11, 13, \"FIM DE JOGO\", PAL3);\n            sound_play(CH_TRIANGLE, NOTE_C3, 15, 60);\n            delay_frames(150);\n        }\n    }\n    return 0;\n}\n"}];
+const DOCUMENTOS = [{"caminho":"docs/00-introducao.md","titulo":"0. Introdução","texto":"# 0. Introdução\n\n**Wakatta8bits — Laboratório de Arquitetura de Computadores e Desenvolvimento de Jogos.**\nDesenvolvido por Prof. Dr. Eduardo Wenzel Brião.\n\n*Wakatta* (わかった) quer dizer, em japonês, \"entendi!\". É exatamente o objetivo deste laboratório: que você **entenda** como um computador funciona por dentro — não lendo sobre ele, mas programando um.\n\n## O que é\n\nA Wakatta8bits é um computador de 8 bits **completo e simulado no navegador**:\n\n- uma **CPU** de 8 bits com registradores A, X, Y, SP, PC e flags N V I Z C;\n- **64 KB de memória** endereçável, com RAM, ROM e dispositivos mapeados em memória;\n- um processador de vídeo (**PPU**) com tela de 256 × 240 pixels, paleta de 256 cores, tiles, sprites e rolagem;\n- um processador de som (**APU**) com quatro canais sintetizados;\n- **controles** (teclado, gamepad e joystick na tela);\n- um **assembler**, um **compilador C próprio** (Wakatta C) e um **depurador visual**.\n\nA arquitetura é inspirada nos consoles de 8 bits dos anos 1980, mas é **original**: o conjunto de instruções, o mapa de memória e o hardware de vídeo e som foram projetados para serem fáceis de explicar. Sempre que a Wakatta8bits é diferente do hardware real em que se inspira, a diferença é intencional e está documentada no capítulo [23 — Limitações e diferenças](23-limitacoes-e-diferencas.md).\n\n## Para quem é\n\n- Estudantes de **Organização e Arquitetura de Computadores**: CPU, ciclo de instrução, memória, E/S, interrupções.\n- Estudantes de **programação de baixo nível**: Assembly, ponteiros, pilha, convenções de chamada.\n- Estudantes de **compiladores**: veja cada linha de C virar Assembly.\n- Quem quer **criar jogos** do jeito que eram feitos: com orçamento de ciclos, tiles e sprites.\n\nNão é preciso instalar nada: basta abrir a página no navegador.\n\n## Trilha sugerida\n\n| Etapa | Capítulos | Você vai… |\n|---|---|---|\n| 1. Fundamentos | 2, 3 | revisar binário/hexadecimal e conhecer os blocos da máquina |\n| 2. CPU | 4, 5, 6 | entender registradores, flags, modos de endereçamento e memória |\n| 3. Assembly | 7, 8 | escrever programas, laços, sub-rotinas e usar a pilha |\n| 4. Dispositivos | 9, 10, 11, 12, 13 | controlar E/S, interrupções, vídeo e som |\n| 5. Wakatta C | 14, 15, 16 | programar em C e ler o Assembly gerado |\n| 6. Jogos | 17, 18, 19 | entender o laço de jogo e estudar os 9 jogos |\n| 7. Domínio | 20, 21 | depurar e resolver os exercícios |\n\nO professor encontra no capítulo [22 — Guia do professor](22-guia-do-professor.md) uma proposta de sequência didática.\n\n## Primeiros passos (5 minutos)\n\n1. Abra a **IDE** (`ide.html`).\n2. Escolha o modo **Hardware** no topo e o exemplo **\"01 — Registradores e flags\"**.\n3. Clique em **⚙ Compilar** — o programa é carregado, mas **não** executa. Clique em **⏭ Passo** (ou tecle F10) várias vezes, ou em **⏯ Passo a passo** para a IDE avançar sozinha, e observe os registradores e bytes alterados ficarem destacados nas abas **CPU** e **Memória**.\n4. Troque para o modo **C**, abra **\"01 — Olá, Wakatta C\"**, compile e clique em **▶ Executar**. A mensagem aparece no **Console**.\n5. Abra a aba **C → Assembly** e veja as instruções que a CPU realmente executa.\n6. No modo **Jogos**, abra **WAKATTA BROS**, clique em **▶ Executar**, depois na tela, e aperte **Enter** (START).\n\n## Organização desta documentação\n\n| Nº | Capítulo |\n|---|---|\n| 0 | Introdução (este) |\n| 1 | [Como usar a IDE](01-como-usar-a-ide.md) |\n| 2 | [Sistemas de numeração](02-sistemas-de-numeracao.md) |\n| 3 | [Arquitetura geral](03-arquitetura-geral.md) |\n| 4 | [A CPU](04-cpu.md) |\n| 5 | [Referência da ISA](05-referencia-isa.md) |\n| 6 | [Memória](06-memoria.md) |\n| 7 | [Assembly](07-assembly.md) |\n| 8 | [Pilha e sub-rotinas](08-pilha-e-subrotinas.md) |\n| 9 | [Entrada e saída](09-entrada-e-saida.md) |\n| 10 | [Interrupções e tempo](10-interrupcoes-e-tempo.md) |\n| 11 | [PPU — o vídeo](11-ppu-video.md) |\n| 12 | [Gráficos na prática](12-graficos-na-pratica.md) |\n| 13 | [APU — o som](13-apu-som.md) |\n| 14 | [Do C ao Assembly: o compilador](14-do-c-ao-assembly.md) |\n| 15 | [A linguagem Wakatta C](15-wakatta-c.md) |\n| 16 | [Biblioteca wakatta.h](16-biblioteca-wakatta-h.md) |\n| 17 | [O laço de jogo](17-laco-de-jogo.md) |\n| 18 | [Os jogos explicados](18-jogos-explicados.md) |\n| 19 | [WAKATTA BROS por dentro](19-wakatta-bros.md) |\n| 20 | [Depuração](20-depuracao.md) |\n| 21 | [Exercícios](21-exercicios.md) |\n| 22 | [Guia do professor](22-guia-do-professor.md) |\n| 23 | [Limitações e diferenças](23-limitacoes-e-diferencas.md) |\n| — | [Perguntas frequentes](faq.md) · [Glossário](glossario.md) |\n\n> Projeto educacional independente, de código aberto (licença MIT). Não contém código, imagens, sons ou marcas de terceiros e não possui vínculo, endosso ou homologação institucional.\n"},{"caminho":"docs/01-como-usar-a-ide.md","titulo":"1. Como usar a IDE","texto":"# 1. Como usar a IDE\n\nA IDE (`ide.html`) funciona inteiramente no navegador. Ela abre até por duplo clique no arquivo (sem servidor) e não envia nada pela internet: seus programas ficam guardados **no próprio navegador** (localStorage).\n\n## Visão geral da tela\n\n| Área | Para que serve |\n|---|---|\n| **Topo** | modos (Hardware, Assembly, C, Jogos), link para a documentação, botões **A− / A+** (tamanho das letras) e **☾ Escuro / ☀ Claro** (tema) |\n| **Barra de ferramentas** | exemplos, Novo, Abrir…, Salvar, Exportar, Compilar, Executar, Passo, Passo a passo (e o ritmo), Passo C, Quadro, Reset |\n| **Editor** | código com realce de sintaxe e números de linha; clique num número para criar um **breakpoint** |\n| **Mensagens / Listagem** | erros de compilação (clicáveis), avisos de execução e a listagem do assembler |\n| **Tela 256 × 240** | a saída de vídeo do console; clique nela para jogar |\n| **Console** | texto impresso pelo programa (`print`, `CONSOLE_CHAR`) |\n| **Abas de inspeção** | CPU, Memória, PPU, Paleta e tiles, Áudio, Barramento, C → Assembly; o botão **⤢ Ampliar / ⤡ Compactar** dá a elas uma coluna própria |\n\n## Acessibilidade\n\n- O **tema claro** é o padrão. O botão **☾ Escuro** alterna para o tema escuro e a escolha é lembrada.\n- **A−** e **A+** mudam o tamanho de todas as letras da página (80 % a 180 %). O valor atual aparece entre os botões.\n- As preferências valem para a IDE, a documentação e a página inicial.\n\n## Os quatro modos\n\n| Modo | Linguagem | Exemplos | Aba aberta |\n|---|---|---|---|\n| **Hardware** | Assembly | programas curtos para ver registradores, memória e barramento | Barramento |\n| **Assembly** | Assembly | laços, sub-rotinas, gráficos, som, interrupções | CPU |\n| **C** | Wakatta C | do \"olá\" até colisão e rolagem | C → Assembly |\n| **Jogos** | Wakatta C | os 9 jogos completos | CPU |\n\nCada modo guarda **o seu próprio código** automaticamente. Trocar de modo não apaga nada.\n\n## Compilar é diferente de executar\n\n**Compilar não executa.** O botão ⚙ Compilar só traduz o programa (C → Assembly → código de máquina, ou Assembly → código de máquina), mostra erros e carrega a ROM na máquina, que fica **parada no endereço de início** (`PC = $8000`). Nada roda — nem nos exemplos, nem nos jogos — até você escolher **como** quer executar: em tempo real, uma instrução por vez ou em passo a passo automático. Assim dá para olhar a listagem, o Assembly gerado e a memória inicial antes da primeira instrução.\n\nAbrir um exemplo, abrir um arquivo ou trocar de modo também apenas compila. Se você editar o código e clicar direto em ▶ Executar ou em Passo, a IDE recompila antes, para nunca executar um programa desatualizado.\n\n## Executando\n\n| Botão | Atalho | O que faz |\n|---|---|---|\n| ⚙ Compilar | Ctrl+Enter | compila (C) ou monta (Assembly) e carrega na máquina — **não executa** |\n| ▶ Executar / ⏸ Pausar | F5 | roda em tempo real (60 quadros/s) ou pausa |\n| ⏭ Passo | F10 | executa **uma instrução** e destaca o que ela mudou |\n| ⏯ Passo a passo / ⏸ Parar passos | F8 | executa **uma instrução por vez, sozinho**, no ritmo escolhido ao lado (1 a 60 instruções por segundo); para em breakpoint, HLT, BRK ou erro |\n| Passo C | F11 | executa até a **próxima linha de C** (só no modo C/Jogos) |\n| Quadro | — | executa um quadro inteiro (1/60 s) |\n| ⟲ Reset | — | reinicia a máquina; o programa continua carregado e a RAM volta ao estado inicial |\n\nA **velocidade** (10 % a 400 %) fica no cabeçalho da tela. Em 10 % você vê um jogo em câmera lenta.\n\n## O que mudou em cada passo\n\nDepois de **Passo**, **Passo a passo**, **Passo C** ou **Quadro**, a IDE compara a máquina antes e depois e destaca:\n\n- na aba **CPU**: os registradores alterados (borda e valor em laranja), as flags que trocaram de valor (contorno) e os bytes da pilha escritos;\n- na aba **Memória**: cada byte escrito pelo passo, em **laranja forte**; com **seguir escritas** marcado, a janela pula sozinha para a região onde a instrução escreveu;\n- nas duas abas, a faixa **Mudou neste passo** resume tudo em texto: `A: $00 → $05`, `Z: 0 → 1`, `[$0010]: $00 → $64`, e também as escritas nos dispositivos (`PPU $6005 ← $3F`).\n\nDurante a execução em tempo real o destaque volta a ser o \"alterado desde a última atualização\" (laranja claro).\n\n## Painéis maiores\n\nO botão **⤢ Ampliar** (no canto das abas de inspeção) dá aos painéis CPU, Memória, PPU etc. uma **coluna própria**, com letra maior; em telas mais estreitas eles ocupam a largura toda, abaixo do editor e da tela. **⤡ Compactar** volta ao leiaute de duas colunas. Na aba **Memória** escolha quantas linhas ver (16, 32 ou 64 — até 1 KB de uma vez). A escolha fica salva.\n\nQuando o programa para, a barra de estado explica o motivo: `HLT` (fim), `BRK`, breakpoint ou erro de execução (por exemplo, estouro de pilha). A linha atual fica destacada em amarelo no editor.\n\n## Som\n\nO navegador só permite som depois de um gesto do usuário. Clique em **🔇 Som** (ou na tela) para ligar. O áudio é gerado pela APU virtual, amostra por amostra, e tocado só com a Web Audio padrão do navegador: não carrega nenhum arquivo nem módulo extra, então funciona igual por duplo clique (`file://`), no GitHub Pages ou em qualquer hospedagem estática, sem servidor e sem erro de CORS.\n\n## Controles\n\n| Botão do console | Teclas |\n|---|---|\n| Direcional | setas ou W A S D |\n| A | X ou Espaço (também K) |\n| B | Z (também J) |\n| START | Enter |\n| SELECT | Shift |\n\nPara trocar as teclas, clique em **⌨ Teclas** (acima da tela): escolha o botão, clique em **Trocar** e aperte a nova tecla. A configuração fica salva no navegador; **Restaurar padrão** volta à tabela acima.\n\nGamepads USB/Bluetooth são reconhecidos automaticamente (mapeamento padrão do navegador). Em telas de toque, o botão **🎮** mostra um joystick virtual.\n\nAs teclas só vão para o jogo **enquanto ele executa** e **o cursor não está no editor** — assim você pode digitar código normalmente.\n\n## Arquivos\n\n- **Salvar** baixa o código (`.c` ou `.asm`). **Abrir…** carrega `.c`, `.asm` ou um projeto `.json`.\n- **Exportar** gera um projeto `.wakatta.json` (modo + nome + código), que pode ser enviado ao professor e reaberto em qualquer computador.\n\n## Breakpoints e depuração\n\nClique no número de uma linha para marcar um breakpoint (bolinha vermelha). Em C, o breakpoint vale para a primeira instrução gerada para aquela linha. Veja o capítulo [20 — Depuração](20-depuracao.md).\n\n## Problemas comuns\n\n| Sintoma | Causa provável |\n|---|---|\n| Nada acontece ao apertar as setas | clique na tela do console (o foco estava no editor) e verifique se o programa está executando |\n| Sem som | clique em 🔇 Som; verifique o volume do sistema |\n| \"Escrita em ROM ignorada\" | o programa tentou escrever em $8000–$FFFF (dados constantes) |\n| \"Estouro de pilha\" | recursão profunda demais ou PHA sem PLA correspondente |\n| O jogo ficou lento | o laço do jogo passou de 29 868 ciclos por quadro (capítulo 17) |\n"},{"caminho":"docs/02-sistemas-de-numeracao.md","titulo":"2. Sistemas de numeração","texto":"# 2. Sistemas de numeração\n\nUm computador de 8 bits guarda tudo em **bytes**: grupos de 8 dígitos binários (bits). Para programá-lo precisamos ler números em binário, hexadecimal e decimal com naturalidade.\n\n## Binário\n\nCada bit vale uma potência de 2, da direita para a esquerda:\n\n| bit | 7 | 6 | 5 | 4 | 3 | 2 | 1 | 0 |\n|---|---|---|---|---|---|---|---|---|\n| valor | 128 | 64 | 32 | 16 | 8 | 4 | 2 | 1 |\n\n`%10100101` = 128 + 32 + 4 + 1 = **165**. Um byte vai de 0 (`%00000000`) a 255 (`%11111111`).\n\n## Hexadecimal\n\nCada dígito hexadecimal (0–9, A–F) representa **4 bits** — por isso um byte cabe em exatamente dois dígitos:\n\n| bin | hex | | bin | hex |\n|---|---|---|---|---|\n| 0000 | 0 | | 1000 | 8 |\n| 0001 | 1 | | 1001 | 9 |\n| 0010 | 2 | | 1010 | A |\n| 0011 | 3 | | 1011 | B |\n| 0100 | 4 | | 1100 | C |\n| 0101 | 5 | | 1101 | D |\n| 0110 | 6 | | 1110 | E |\n| 0111 | 7 | | 1111 | F |\n\n`%1010 0101` = `$A5` = 165. Endereços de 16 bits usam 4 dígitos: `$6094`.\n\n## Como escrever números\n\n| Notação | Assembly | Wakatta C |\n|---|---|---|\n| decimal | `100` | `100` |\n| hexadecimal | `$64` ou `0x64` | `0x64` |\n| binário | `%01100100` ou `0b01100100` | — (use hexadecimal) |\n| octal | — | `0144` (zero à esquerda!) |\n| caractere | `'A'` | `'A'` |\n\n## Números negativos: complemento de dois\n\nCom 8 bits, o mesmo padrão pode significar um número **sem sinal** (0–255) ou **com sinal** (−128 a 127). No complemento de dois, o bit 7 indica o sinal e\n\n    −x = (NOT x) + 1\n\n| byte | sem sinal | com sinal |\n|---|---|---|\n| `$00` | 0 | 0 |\n| `$7F` | 127 | 127 |\n| `$80` | 128 | −128 |\n| `$FF` | 255 | −1 |\n\nA CPU **não sabe** qual interpretação você quer: a soma é a mesma. Quem decide é o programa, olhando flags diferentes — **C** (carry) para sem sinal e **V** (overflow) e **N** (negativo) para com sinal.\n\n## 16 bits em 8 bits: little-endian\n\nA CPU trabalha com 8 bits, mas endereços têm 16. Valores de 16 bits ficam em dois bytes consecutivos, **byte baixo primeiro** (little-endian):\n\n    .WORD $1234   →   $34, $12\n\nNo assembler, `<valor` dá o byte baixo e `>valor` o byte alto: `LDA #<$1234` carrega `$34`.\n\n## Somas de 16 bits com carry\n\n    CLC\n    LDA a       ; byte baixo\n    ADC b\n    STA r\n    LDA a+1     ; byte alto + vai-um\n    ADC b+1\n    STA r+1\n\nÉ exatamente o que o compilador Wakatta C gera para `r = a + b;` com `int`.\n\n## Exercícios\n\n1. Converta para hexadecimal: 200, 31, 255, 1000.\n2. Qual o valor com sinal de `$F0`? E de `$90`?\n3. Qual é o resultado de `$F0 + $20` em 8 bits? Quais flags ficam ligadas?\n4. No exemplo \"01 — Registradores e flags\", explique por que `$FF + 1` liga Z e C.\n"},{"caminho":"docs/03-arquitetura-geral.md","titulo":"3. Arquitetura geral","texto":"# 3. Arquitetura geral\n\n## Diagrama de blocos\n\n    +-------------+        barramento de endereços (16 bits)\n    |  CPU 8 bits |==============================================+\n    | A X Y SP PC |        barramento de dados (8 bits)          |\n    |  flags P    |==========+=========+=========+=========+=====+\n    +-------------+          |         |         |         |\n                        +---------+ +-----+  +-----+ +---------+ +---------+\n                        | Memória | | PPU |  | APU | | Entrada | | Sistema |\n                        | RAM/ROM | |vídeo|  | som | | controle| | tempo,  |\n                        +---------+ +-----+  +-----+ +---------+ | RNG,    |\n                        $0000-5FFF  $6000-   $6040-  $6080-      | console |\n                        $8000-FFFF   603F     607F    608F       +---------+\n                                                                  $6090-60FF\n\nTodos os dispositivos compartilham **um único barramento**. A CPU não tem instruções especiais de E/S: para falar com o vídeo ela simplesmente **escreve num endereço** ($6000–$603F) — isso se chama **E/S mapeada em memória**. A aba **Barramento** da IDE mostra, a cada \"Passo\", cada leitura e escrita e qual dispositivo respondeu.\n\n## O ciclo de uma instrução\n\n1. **Busca**: a CPU lê o opcode no endereço PC.\n2. **Decodificação**: a tabela de opcodes diz a instrução e o modo de endereçamento.\n3. **Busca de operandos**: lê 0, 1 ou 2 bytes depois do opcode.\n4. **Cálculo do endereço efetivo** (modos indexados e indiretos).\n5. **Execução**: lê/escreve o dado e atualiza registradores e flags.\n6. PC avança para a próxima instrução (ou para o destino de um desvio).\n\nO custo em ciclos segue uma regra simples e explicável (capítulo 5): basicamente **um ciclo por acesso ao barramento**.\n\n## Tempo: quadros e linhas\n\nO vídeo comanda o relógio da máquina:\n\n| Grandeza | Valor |\n|---|---|\n| ciclos de CPU por linha de vídeo | 114 |\n| linhas por quadro | 262 (240 visíveis + 22 de intervalo vertical) |\n| ciclos por quadro | **29 868** |\n| quadros por segundo | 60 |\n| clock efetivo | 1 792 080 Hz |\n\nA PPU desenha a tela **linha a linha**, enquanto a CPU executa. Na linha 241 começa o **VBlank** (intervalo vertical): o flag de VBlank liga, a CPU pode receber uma interrupção NMI e a instrução `WAI` acorda. É o momento seguro para atualizar sprites e preparar o próximo quadro.\n\nComo a renderização acontece por linha, mudanças feitas no meio do quadro aparecem a partir da linha seguinte — é assim que efeitos como a divisão de tela funcionam.\n\n## Determinismo\n\nA máquina é **determinística**: com o mesmo programa e as mesmas teclas, ela produz exatamente os mesmos quadros, os mesmos sons e os mesmos números \"aleatórios\" (o gerador começa sempre da semente `$ACE1`). Isso permite os testes automáticos do projeto: cada exemplo e cada jogo é executado sem interface e comparado com o resultado esperado.\n\n## Como o código está organizado\n\n| Pasta | Conteúdo |\n|---|---|\n| `src/core` | o hardware: `isa.js` (tabela de instruções), `cpu.js`, `ppu.js`, `apu.js`, `machine.js` (barramento e tempo), `fonte.js` |\n| `src/tools` | `assembler.js` e `disasm.js` |\n| `src/compiler` | o compilador Wakatta C (lexer, parser, semântica, gerador, otimizador, runtime) |\n| `src/platform` | adaptadores do navegador: vídeo (canvas), áudio (Web Audio, blocos agendados), controles |\n| `src/ide` | a interface: editor, painéis, controlador |\n| `lib` | `wakatta.h` e `wakatta.c` (biblioteca padrão escrita em Wakatta C) |\n| `examples`, `games` | programas de exemplo e jogos |\n| `tests` | testes automáticos (`node --test tests/*.test.js`) |\n| `tools` | build, gerador desta referência da ISA, verificador de WAKATTA BROS |\n\nO núcleo **não conhece o navegador**: a mesma máquina roda na IDE e nos testes em Node.js.\n"},{"caminho":"docs/04-cpu.md","titulo":"4. A CPU","texto":"# 4. A CPU\n\n## Registradores\n\n| Registrador | Bits | Função |\n|---|---|---|\n| **A** | 8 | acumulador: resultado das operações aritméticas e lógicas |\n| **X** | 8 | índice: contadores e deslocamentos (`LDA tabela,X`) |\n| **Y** | 8 | índice: deslocamentos e ponteiros (`LDA (ptr),Y`) |\n| **SP** | 8 | ponteiro de pilha: a pilha ocupa $0100–$01FF; o topo livre é $0100+SP |\n| **PC** | 16 | contador de programa: endereço da próxima instrução |\n| **P** | 8 | estado (flags) N V – – – I Z C |\n\n## Flags\n\n| Flag | Liga quando… | Usada por |\n|---|---|---|\n| **N** (negativo) | bit 7 do resultado é 1 | BMI, BPL |\n| **V** (overflow) | soma/subtração com sinal saiu de −128..127 | BVS, BVC |\n| **I** (interrupção) | IRQs mascaradas (SEI/CLI) | — |\n| **Z** (zero) | o resultado é zero | BEQ, BNE |\n| **C** (carry) | vai-um na soma; sem empréstimo na subtração/comparação; bit expulso nos deslocamentos | BCS, BCC, ADC, SBC, ROL, ROR |\n\n### Comparações\n\n`CMP M` calcula `A − M` sem guardar o resultado:\n\n| Situação (sem sinal) | Z | C | Desvio |\n|---|---|---|---|\n| A = M | 1 | 1 | BEQ |\n| A ≠ M | 0 | – | BNE |\n| A ≥ M | – | 1 | BCS |\n| A < M | 0 | 0 | BCC |\n\nO exemplo **03 — Comparações, flags e desvios** demonstra os três casos.\n\n## Modos de endereçamento\n\nOs 14 modos estão detalhados no capítulo 5. Os mais importantes para começar:\n\n| Modo | Exemplo | Significado |\n|---|---|---|\n| Imediato | `LDA #5` | A ← 5 |\n| Página zero | `LDA $10` | A ← M[$0010] (2 bytes, mais rápido) |\n| Absoluto | `LDA $3000` | A ← M[$3000] |\n| Indexado | `LDA $3000,X` | A ← M[$3000 + X] |\n| Indireto indexado | `LDA ($20),Y` | A ← M[(ponteiro em $20/$21) + Y] |\n| Relativo à pilha | `LDA 3,S` | A ← M[$0100 + SP + 3] |\n\nO assembler escolhe sozinho entre página zero e absoluto quando o endereço é conhecido e menor que $100.\n\n## Reset e vetores\n\nAo ligar ou no botão **Reset**, a CPU:\n\n1. zera A, X e Y, coloca SP = $FF e liga a flag I;\n2. lê o endereço de 16 bits em **$FFFC/$FFFD** (vetor de RESET) e começa a executar ali.\n\nSe o seu programa não define os vetores, o assembler aponta o RESET para o rótulo `inicio` (ou para o início da ROM, $8000).\n\n| Vetor | Endereço | Quando é usado |\n|---|---|---|\n| NMI | $FFFA | início do VBlank, se `PPU_CTRL` bit 7 = 1 |\n| RESET | $FFFC | ao ligar / Reset |\n| IRQ | $FFFE | interrupção mascarável (nenhum dispositivo a gera nesta versão) |\n\n## Instruções extras (melhorias didáticas)\n\nAlém de um conjunto parecido com o do 6502, a Wakatta8bits tem:\n\n| Instrução | Por quê |\n|---|---|\n| `ADD`, `SUB` | somar/subtrair sem se preocupar com o carry de entrada (primeiras aulas) |\n| `PHX`, `PHY`, `PLX`, `PLY` | salvar índices na pilha sem passar por A |\n| `STZ` | gravar zero direto |\n| `BRA` | desvio relativo incondicional |\n| `HLT` | encerrar o programa de forma visível |\n| `WAI` | dormir até o próximo VBlank (sincronizar jogos sem gastar ciclos) |\n| modo `n,S` | acessar parâmetros e variáveis locais na pilha — essencial para o compilador C |\n\n## Erros de execução\n\nA CPU para e mostra a mensagem quando:\n\n- encontra um **opcode inválido** ($BD–$FF);\n- a **pilha estoura** (mais de 256 bytes empilhados) ou é **desempilhada vazia**.\n\n`BRK` ($00) também para a execução, mas como um ponto de parada: clicar em Executar continua.\n"},{"caminho":"docs/05-referencia-isa.md","titulo":"5. Referência do conjunto de instruções (ISA)","texto":"# 5. Referência do conjunto de instruções (ISA)\n\n> Arquivo **gerado** por `node tools/gerar-docs-isa.mjs` a partir de `src/core/isa.js` — a mesma tabela usada pela CPU, pelo assembler e pelo desmontador. Não edite à mão.\n\nA Wakatta8bits tem **64 instruções** e **14 modos de endereçamento**, que combinados geram **189 opcodes** ($00–$BC). Os opcodes são numerados em sequência, na ordem da tabela: `$00` é BRK, de propósito, para que saltar para memória vazia pare a máquina. Os opcodes de $BD a $FF são inválidos e a CPU para com uma mensagem de erro.\n\n## Regra de ciclos\n\nCada instrução custa:\n\n- **1 ciclo por byte** da instrução (busca do opcode e dos operandos);\n- **+1 ciclo por byte de ponteiro** lido nos modos indiretos;\n- **+1 ciclo** por acesso ao dado na memória (**+2** em instruções que leem e escrevem, como INC e ASL);\n- ciclos extras fixos para acessos à pilha (PHA/PLA +1, JSR/RTS +2, RTI +3);\n- **desvio tomado: +1 ciclo**; entrada em interrupção (NMI/IRQ): **7 ciclos**; DMA da OAM: **512 ciclos**.\n\nUm quadro tem 114 ciclos × 262 linhas = **29868 ciclos**, 60 vezes por segundo (clock efetivo de 1.792.080 Hz).\n\n## Modos de endereçamento\n\n| Modo | Sintaxe | Bytes | Exemplo | Descrição |\n|---|---|---|---|---|\n| Implícito | (nenhuma) | 1 | `INX` | O operando está implícito na instrução. |\n| Acumulador | `A` | 1 | `ASL A` | Opera sobre o acumulador A. |\n| Imediato | `#n` | 2 | `LDA #$10` | O operando é o próprio byte seguinte. |\n| Página zero | `zp` | 2 | `LDA $10` | Endereço de 8 bits ($00xx): instrução menor e mais rápida. |\n| Página zero indexado por X | `zp,X` | 2 | `LDA $10,X` | Endereço ($zp + X) & $FF — fica na página zero. |\n| Página zero indexado por Y | `zp,Y` | 2 | `LDX $10,Y` | Endereço ($zp + Y) & $FF. |\n| Absoluto | `end` | 3 | `LDA $3000` | Endereço completo de 16 bits. |\n| Absoluto indexado por X | `end,X` | 3 | `LDA $3000,X` | Endereço + X. |\n| Absoluto indexado por Y | `end,Y` | 3 | `LDA $3000,Y` | Endereço + Y. |\n| Indireto (só JMP) | `(end)` | 3 | `JMP ($0300)` | Lê o destino (16 bits) no endereço dado. |\n| Indireto pré-indexado por X | `(zp,X)` | 2 | `LDA ($20,X)` | Ponteiro na página zero em ($zp + X); lê o dado no endereço apontado. |\n| Indireto pós-indexado por Y | `(zp),Y` | 2 | `LDA ($20),Y` | Ponteiro na página zero em $zp; dado em (ponteiro + Y). Ideal para percorrer vetores. |\n| Relativo (desvios) | `rótulo` | 2 | `BNE laco` | Deslocamento com sinal (−128..127) a partir da instrução seguinte. |\n| Relativo à pilha (melhoria didática) | `n,S` | 2 | `LDA 3,S` | Endereço $0100 + SP + n: acessa parâmetros e variáveis locais na pilha (usado pelo compilador C). Não existe no 6502. |\n\n## Flags (registrador P)\n\n| Bit | Flag | Significado |\n|---|---|---|\n| 7 | N | Negativo: cópia do bit 7 do resultado |\n| 6 | V | Overflow: resultado com sinal não coube em 8 bits (ADD/ADC/SUB/SBC), ou bit 6 do operando (BIT) |\n| 2 | I | Interrupções IRQ mascaradas (1 = ignorar IRQ). A NMI não pode ser mascarada |\n| 1 | Z | Zero: o resultado foi zero |\n| 0 | C | Carry: \"vai-um\" na soma; \"não houve empréstimo\" na subtração e comparação; bit que saiu nos deslocamentos |\n\n## Instruções por grupo\n\n### Controle\n\n#### BRK\n\nPonto de parada: interrompe a execução para o depurador. Executar de novo continua após o BRK. O opcode $00 é BRK: saltar para memória vazia para a máquina. — não altera flags.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Implícito | `BRK` | $00 | 1 | 1 |\n\n#### NOP\n\nNenhuma operação. — não altera flags.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Implícito | `NOP` | $01 | 1 | 1 |\n\n#### HLT\n\nPara a CPU definitivamente (fim do programa). Extra didático: não existe no 6502. — não altera flags.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Implícito | `HLT` | $02 | 1 | 1 |\n\n#### WAI\n\nEspera: a CPU dorme até o início do próximo VBlank ou uma interrupção. Usada para sincronizar jogos a 60 quadros/s. — não altera flags.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Implícito | `WAI` | $03 | 1 | 1 |\n\n\n### Carga\n\n#### LDA\n\nA ← M — flags afetadas: **N Z**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Imediato | `LDA #n` | $04 | 2 | 2 |\n| Página zero | `LDA zp` | $05 | 2 | 3 |\n| Página zero indexado por X | `LDA zp,X` | $06 | 2 | 3 |\n| Absoluto | `LDA end` | $07 | 3 | 4 |\n| Absoluto indexado por X | `LDA end,X` | $08 | 3 | 4 |\n| Absoluto indexado por Y | `LDA end,Y` | $09 | 3 | 4 |\n| Indireto pré-indexado por X | `LDA (zp,X)` | $0A | 2 | 5 |\n| Indireto pós-indexado por Y | `LDA (zp),Y` | $0B | 2 | 5 |\n| Relativo à pilha (melhoria didática) | `LDA n,S` | $0C | 2 | 3 |\n\n#### LDX\n\nX ← M — flags afetadas: **N Z**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Imediato | `LDX #n` | $0D | 2 | 2 |\n| Página zero | `LDX zp` | $0E | 2 | 3 |\n| Página zero indexado por Y | `LDX zp,Y` | $0F | 2 | 3 |\n| Absoluto | `LDX end` | $10 | 3 | 4 |\n| Absoluto indexado por Y | `LDX end,Y` | $11 | 3 | 4 |\n\n#### LDY\n\nY ← M — flags afetadas: **N Z**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Imediato | `LDY #n` | $12 | 2 | 2 |\n| Página zero | `LDY zp` | $13 | 2 | 3 |\n| Página zero indexado por X | `LDY zp,X` | $14 | 2 | 3 |\n| Absoluto | `LDY end` | $15 | 3 | 4 |\n| Absoluto indexado por X | `LDY end,X` | $16 | 3 | 4 |\n\n\n### Armazenamento\n\n#### STA\n\nM ← A — não altera flags.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Página zero | `STA zp` | $17 | 2 | 3 |\n| Página zero indexado por X | `STA zp,X` | $18 | 2 | 3 |\n| Absoluto | `STA end` | $19 | 3 | 4 |\n| Absoluto indexado por X | `STA end,X` | $1A | 3 | 4 |\n| Absoluto indexado por Y | `STA end,Y` | $1B | 3 | 4 |\n| Indireto pré-indexado por X | `STA (zp,X)` | $1C | 2 | 5 |\n| Indireto pós-indexado por Y | `STA (zp),Y` | $1D | 2 | 5 |\n| Relativo à pilha (melhoria didática) | `STA n,S` | $1E | 2 | 3 |\n\n#### STX\n\nM ← X — não altera flags.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Página zero | `STX zp` | $1F | 2 | 3 |\n| Página zero indexado por Y | `STX zp,Y` | $20 | 2 | 3 |\n| Absoluto | `STX end` | $21 | 3 | 4 |\n\n#### STY\n\nM ← Y — não altera flags.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Página zero | `STY zp` | $22 | 2 | 3 |\n| Página zero indexado por X | `STY zp,X` | $23 | 2 | 3 |\n| Absoluto | `STY end` | $24 | 3 | 4 |\n\n#### STZ\n\nM ← 0 — não altera flags.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Página zero | `STZ zp` | $25 | 2 | 3 |\n| Página zero indexado por X | `STZ zp,X` | $26 | 2 | 3 |\n| Absoluto | `STZ end` | $27 | 3 | 4 |\n| Absoluto indexado por X | `STZ end,X` | $28 | 3 | 4 |\n\n\n### Transferência\n\n#### TAX\n\nX ← A — flags afetadas: **N Z**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Implícito | `TAX` | $29 | 1 | 1 |\n\n#### TAY\n\nY ← A — flags afetadas: **N Z**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Implícito | `TAY` | $2A | 1 | 1 |\n\n#### TXA\n\nA ← X — flags afetadas: **N Z**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Implícito | `TXA` | $2B | 1 | 1 |\n\n#### TYA\n\nA ← Y — flags afetadas: **N Z**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Implícito | `TYA` | $2C | 1 | 1 |\n\n#### TSX\n\nX ← SP — flags afetadas: **N Z**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Implícito | `TSX` | $2D | 1 | 1 |\n\n#### TXS\n\nSP ← X — não altera flags.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Implícito | `TXS` | $2E | 1 | 1 |\n\n\n### Pilha\n\n#### PHA\n\nEmpilha A: M[$0100+SP] ← A; SP ← SP−1 — não altera flags.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Implícito | `PHA` | $2F | 1 | 2 |\n\n#### PHP\n\nEmpilha P — não altera flags.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Implícito | `PHP` | $30 | 1 | 2 |\n\n#### PHX\n\nEmpilha X — não altera flags.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Implícito | `PHX` | $31 | 1 | 2 |\n\n#### PHY\n\nEmpilha Y — não altera flags.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Implícito | `PHY` | $32 | 1 | 2 |\n\n#### PLA\n\nDesempilha em A: SP ← SP+1; A ← M[$0100+SP] — flags afetadas: **N Z**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Implícito | `PLA` | $33 | 1 | 2 |\n\n#### PLP\n\nDesempilha em P — flags afetadas: **N V I Z C**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Implícito | `PLP` | $34 | 1 | 2 |\n\n#### PLX\n\nDesempilha em X — flags afetadas: **N Z**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Implícito | `PLX` | $35 | 1 | 2 |\n\n#### PLY\n\nDesempilha em Y — flags afetadas: **N Z**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Implícito | `PLY` | $36 | 1 | 2 |\n\n\n### Aritmética\n\n#### ADD\n\nA ← A + M (ignora o carry de entrada). Extra didático. — flags afetadas: **N V Z C**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Imediato | `ADD #n` | $37 | 2 | 2 |\n| Página zero | `ADD zp` | $38 | 2 | 3 |\n| Página zero indexado por X | `ADD zp,X` | $39 | 2 | 3 |\n| Absoluto | `ADD end` | $3A | 3 | 4 |\n| Absoluto indexado por X | `ADD end,X` | $3B | 3 | 4 |\n| Absoluto indexado por Y | `ADD end,Y` | $3C | 3 | 4 |\n| Indireto pré-indexado por X | `ADD (zp,X)` | $3D | 2 | 5 |\n| Indireto pós-indexado por Y | `ADD (zp),Y` | $3E | 2 | 5 |\n| Relativo à pilha (melhoria didática) | `ADD n,S` | $3F | 2 | 3 |\n\n#### ADC\n\nA ← A + M + C — flags afetadas: **N V Z C**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Imediato | `ADC #n` | $40 | 2 | 2 |\n| Página zero | `ADC zp` | $41 | 2 | 3 |\n| Página zero indexado por X | `ADC zp,X` | $42 | 2 | 3 |\n| Absoluto | `ADC end` | $43 | 3 | 4 |\n| Absoluto indexado por X | `ADC end,X` | $44 | 3 | 4 |\n| Absoluto indexado por Y | `ADC end,Y` | $45 | 3 | 4 |\n| Indireto pré-indexado por X | `ADC (zp,X)` | $46 | 2 | 5 |\n| Indireto pós-indexado por Y | `ADC (zp),Y` | $47 | 2 | 5 |\n| Relativo à pilha (melhoria didática) | `ADC n,S` | $48 | 2 | 3 |\n\n#### SUB\n\nA ← A − M (ignora o empréstimo de entrada). C=1 se não houve empréstimo. Extra didático. — flags afetadas: **N V Z C**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Imediato | `SUB #n` | $49 | 2 | 2 |\n| Página zero | `SUB zp` | $4A | 2 | 3 |\n| Página zero indexado por X | `SUB zp,X` | $4B | 2 | 3 |\n| Absoluto | `SUB end` | $4C | 3 | 4 |\n| Absoluto indexado por X | `SUB end,X` | $4D | 3 | 4 |\n| Absoluto indexado por Y | `SUB end,Y` | $4E | 3 | 4 |\n| Indireto pré-indexado por X | `SUB (zp,X)` | $4F | 2 | 5 |\n| Indireto pós-indexado por Y | `SUB (zp),Y` | $50 | 2 | 5 |\n| Relativo à pilha (melhoria didática) | `SUB n,S` | $51 | 2 | 3 |\n\n#### SBC\n\nA ← A − M − (1−C) — flags afetadas: **N V Z C**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Imediato | `SBC #n` | $52 | 2 | 2 |\n| Página zero | `SBC zp` | $53 | 2 | 3 |\n| Página zero indexado por X | `SBC zp,X` | $54 | 2 | 3 |\n| Absoluto | `SBC end` | $55 | 3 | 4 |\n| Absoluto indexado por X | `SBC end,X` | $56 | 3 | 4 |\n| Absoluto indexado por Y | `SBC end,Y` | $57 | 3 | 4 |\n| Indireto pré-indexado por X | `SBC (zp,X)` | $58 | 2 | 5 |\n| Indireto pós-indexado por Y | `SBC (zp),Y` | $59 | 2 | 5 |\n| Relativo à pilha (melhoria didática) | `SBC n,S` | $5A | 2 | 3 |\n\n\n### Lógica\n\n#### AND\n\nA ← A AND M — flags afetadas: **N Z**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Imediato | `AND #n` | $5B | 2 | 2 |\n| Página zero | `AND zp` | $5C | 2 | 3 |\n| Página zero indexado por X | `AND zp,X` | $5D | 2 | 3 |\n| Absoluto | `AND end` | $5E | 3 | 4 |\n| Absoluto indexado por X | `AND end,X` | $5F | 3 | 4 |\n| Absoluto indexado por Y | `AND end,Y` | $60 | 3 | 4 |\n| Indireto pré-indexado por X | `AND (zp,X)` | $61 | 2 | 5 |\n| Indireto pós-indexado por Y | `AND (zp),Y` | $62 | 2 | 5 |\n| Relativo à pilha (melhoria didática) | `AND n,S` | $63 | 2 | 3 |\n\n#### ORA\n\nA ← A OR M — flags afetadas: **N Z**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Imediato | `ORA #n` | $64 | 2 | 2 |\n| Página zero | `ORA zp` | $65 | 2 | 3 |\n| Página zero indexado por X | `ORA zp,X` | $66 | 2 | 3 |\n| Absoluto | `ORA end` | $67 | 3 | 4 |\n| Absoluto indexado por X | `ORA end,X` | $68 | 3 | 4 |\n| Absoluto indexado por Y | `ORA end,Y` | $69 | 3 | 4 |\n| Indireto pré-indexado por X | `ORA (zp,X)` | $6A | 2 | 5 |\n| Indireto pós-indexado por Y | `ORA (zp),Y` | $6B | 2 | 5 |\n| Relativo à pilha (melhoria didática) | `ORA n,S` | $6C | 2 | 3 |\n\n#### EOR\n\nA ← A XOR M — flags afetadas: **N Z**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Imediato | `EOR #n` | $6D | 2 | 2 |\n| Página zero | `EOR zp` | $6E | 2 | 3 |\n| Página zero indexado por X | `EOR zp,X` | $6F | 2 | 3 |\n| Absoluto | `EOR end` | $70 | 3 | 4 |\n| Absoluto indexado por X | `EOR end,X` | $71 | 3 | 4 |\n| Absoluto indexado por Y | `EOR end,Y` | $72 | 3 | 4 |\n| Indireto pré-indexado por X | `EOR (zp,X)` | $73 | 2 | 5 |\n| Indireto pós-indexado por Y | `EOR (zp),Y` | $74 | 2 | 5 |\n| Relativo à pilha (melhoria didática) | `EOR n,S` | $75 | 2 | 3 |\n\n#### BIT\n\nZ ← (A AND M)=0; N ← M7; V ← M6 (no modo imediato só Z muda) — flags afetadas: **N V Z**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Imediato | `BIT #n` | $76 | 2 | 2 |\n| Página zero | `BIT zp` | $77 | 2 | 3 |\n| Absoluto | `BIT end` | $78 | 3 | 4 |\n\n\n### Comparação\n\n#### CMP\n\nCalcula A − M e ajusta flags (C=1 se A ≥ M sem sinal) — flags afetadas: **N Z C**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Imediato | `CMP #n` | $79 | 2 | 2 |\n| Página zero | `CMP zp` | $7A | 2 | 3 |\n| Página zero indexado por X | `CMP zp,X` | $7B | 2 | 3 |\n| Absoluto | `CMP end` | $7C | 3 | 4 |\n| Absoluto indexado por X | `CMP end,X` | $7D | 3 | 4 |\n| Absoluto indexado por Y | `CMP end,Y` | $7E | 3 | 4 |\n| Indireto pré-indexado por X | `CMP (zp,X)` | $7F | 2 | 5 |\n| Indireto pós-indexado por Y | `CMP (zp),Y` | $80 | 2 | 5 |\n| Relativo à pilha (melhoria didática) | `CMP n,S` | $81 | 2 | 3 |\n\n#### CPX\n\nCalcula X − M e ajusta flags — flags afetadas: **N Z C**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Imediato | `CPX #n` | $82 | 2 | 2 |\n| Página zero | `CPX zp` | $83 | 2 | 3 |\n| Absoluto | `CPX end` | $84 | 3 | 4 |\n\n#### CPY\n\nCalcula Y − M e ajusta flags — flags afetadas: **N Z C**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Imediato | `CPY #n` | $85 | 2 | 2 |\n| Página zero | `CPY zp` | $86 | 2 | 3 |\n| Absoluto | `CPY end` | $87 | 3 | 4 |\n\n\n### Incremento\n\n#### INC\n\nM ← M + 1 (ou A, no modo acumulador) — flags afetadas: **N Z**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Acumulador | `INC A` | $88 | 1 | 1 |\n| Página zero | `INC zp` | $89 | 2 | 4 |\n| Página zero indexado por X | `INC zp,X` | $8A | 2 | 4 |\n| Absoluto | `INC end` | $8B | 3 | 5 |\n| Absoluto indexado por X | `INC end,X` | $8C | 3 | 5 |\n\n#### DEC\n\nM ← M − 1 (ou A) — flags afetadas: **N Z**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Acumulador | `DEC A` | $8D | 1 | 1 |\n| Página zero | `DEC zp` | $8E | 2 | 4 |\n| Página zero indexado por X | `DEC zp,X` | $8F | 2 | 4 |\n| Absoluto | `DEC end` | $90 | 3 | 5 |\n| Absoluto indexado por X | `DEC end,X` | $91 | 3 | 5 |\n\n#### INX\n\nX ← X + 1 — flags afetadas: **N Z**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Implícito | `INX` | $92 | 1 | 1 |\n\n#### INY\n\nY ← Y + 1 — flags afetadas: **N Z**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Implícito | `INY` | $93 | 1 | 1 |\n\n#### DEX\n\nX ← X − 1 — flags afetadas: **N Z**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Implícito | `DEX` | $94 | 1 | 1 |\n\n#### DEY\n\nY ← Y − 1 — flags afetadas: **N Z**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Implícito | `DEY` | $95 | 1 | 1 |\n\n\n### Deslocamento\n\n#### ASL\n\nC ← b7; M ← M << 1 — flags afetadas: **N Z C**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Acumulador | `ASL A` | $96 | 1 | 1 |\n| Página zero | `ASL zp` | $97 | 2 | 4 |\n| Página zero indexado por X | `ASL zp,X` | $98 | 2 | 4 |\n| Absoluto | `ASL end` | $99 | 3 | 5 |\n| Absoluto indexado por X | `ASL end,X` | $9A | 3 | 5 |\n\n#### LSR\n\nC ← b0; M ← M >> 1 — flags afetadas: **N Z C**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Acumulador | `LSR A` | $9B | 1 | 1 |\n| Página zero | `LSR zp` | $9C | 2 | 4 |\n| Página zero indexado por X | `LSR zp,X` | $9D | 2 | 4 |\n| Absoluto | `LSR end` | $9E | 3 | 5 |\n| Absoluto indexado por X | `LSR end,X` | $9F | 3 | 5 |\n\n#### ROL\n\nRotação à esquerda através do carry — flags afetadas: **N Z C**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Acumulador | `ROL A` | $A0 | 1 | 1 |\n| Página zero | `ROL zp` | $A1 | 2 | 4 |\n| Página zero indexado por X | `ROL zp,X` | $A2 | 2 | 4 |\n| Absoluto | `ROL end` | $A3 | 3 | 5 |\n| Absoluto indexado por X | `ROL end,X` | $A4 | 3 | 5 |\n\n#### ROR\n\nRotação à direita através do carry — flags afetadas: **N Z C**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Acumulador | `ROR A` | $A5 | 1 | 1 |\n| Página zero | `ROR zp` | $A6 | 2 | 4 |\n| Página zero indexado por X | `ROR zp,X` | $A7 | 2 | 4 |\n| Absoluto | `ROR end` | $A8 | 3 | 5 |\n| Absoluto indexado por X | `ROR end,X` | $A9 | 3 | 5 |\n\n\n### Desvio\n\n#### JMP\n\nPC ← endereço — não altera flags.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Absoluto | `JMP end` | $AA | 3 | 3 |\n| Indireto (só JMP) | `JMP (end)` | $AB | 3 | 5 |\n\n#### BEQ\n\nDesvia se Z=1 (igual / zero) — não altera flags.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Relativo (desvios) | `BEQ rótulo` | $AF | 2 | 2 (+1 se desviar) |\n\n#### BNE\n\nDesvia se Z=0 (diferente) — não altera flags.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Relativo (desvios) | `BNE rótulo` | $B0 | 2 | 2 (+1 se desviar) |\n\n#### BCS\n\nDesvia se C=1 (≥ sem sinal) — não altera flags.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Relativo (desvios) | `BCS rótulo` | $B1 | 2 | 2 (+1 se desviar) |\n\n#### BCC\n\nDesvia se C=0 (< sem sinal) — não altera flags.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Relativo (desvios) | `BCC rótulo` | $B2 | 2 | 2 (+1 se desviar) |\n\n#### BMI\n\nDesvia se N=1 (negativo) — não altera flags.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Relativo (desvios) | `BMI rótulo` | $B3 | 2 | 2 (+1 se desviar) |\n\n#### BPL\n\nDesvia se N=0 (positivo) — não altera flags.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Relativo (desvios) | `BPL rótulo` | $B4 | 2 | 2 (+1 se desviar) |\n\n#### BVS\n\nDesvia se V=1 (overflow) — não altera flags.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Relativo (desvios) | `BVS rótulo` | $B5 | 2 | 2 (+1 se desviar) |\n\n#### BVC\n\nDesvia se V=0 — não altera flags.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Relativo (desvios) | `BVC rótulo` | $B6 | 2 | 2 (+1 se desviar) |\n\n#### BRA\n\nDesvio relativo incondicional — não altera flags.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Relativo (desvios) | `BRA rótulo` | $B7 | 2 | 2 (+1 se desviar) |\n\n\n### Subrotina\n\n#### JSR\n\nEmpilha o endereço de retorno (byte alto, depois baixo) e salta. Retorno = endereço da instrução seguinte (o 6502 empilha retorno−1). — não altera flags.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Absoluto | `JSR end` | $AC | 3 | 5 |\n\n#### RTS\n\nDesempilha o endereço de retorno (baixo, depois alto) e salta para ele. — não altera flags.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Implícito | `RTS` | $AD | 1 | 3 |\n\n#### RTI\n\nRetorno de interrupção: desempilha P e depois PC. — flags afetadas: **N V I Z C**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Implícito | `RTI` | $AE | 1 | 4 |\n\n\n### Flags\n\n#### CLC\n\nC ← 0 — flags afetadas: **C**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Implícito | `CLC` | $B8 | 1 | 1 |\n\n#### SEC\n\nC ← 1 — flags afetadas: **C**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Implícito | `SEC` | $B9 | 1 | 1 |\n\n#### CLI\n\nI ← 0 (habilita IRQ) — flags afetadas: **I**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Implícito | `CLI` | $BA | 1 | 1 |\n\n#### SEI\n\nI ← 1 (mascara IRQ) — flags afetadas: **I**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Implícito | `SEI` | $BB | 1 | 1 |\n\n#### CLV\n\nV ← 0 — flags afetadas: **V**.\n\n| Modo | Sintaxe | Opcode | Bytes | Ciclos |\n|---|---|---|---|---|\n| Implícito | `CLV` | $BC | 1 | 1 |\n\n## Apelidos aceitos pelo assembler\n\nPara compatibilidade com programas da v0.1: `PUSH` = `PHA`, `POP` = `PLA`, `JZ` = `BEQ`, `JNZ` = `BNE`, `JC` = `BCS`, `JNC` = `BCC`.\n\n## Tabela de opcodes (ordem numérica)\n\n| Opcode | Instrução | Modo | Bytes | Ciclos |\n|---|---|---|---|---|\n| $00 | BRK | Implícito | 1 | 1 |\n| $01 | NOP | Implícito | 1 | 1 |\n| $02 | HLT | Implícito | 1 | 1 |\n| $03 | WAI | Implícito | 1 | 1 |\n| $04 | LDA | Imediato | 2 | 2 |\n| $05 | LDA | Página zero | 2 | 3 |\n| $06 | LDA | Página zero indexado por X | 2 | 3 |\n| $07 | LDA | Absoluto | 3 | 4 |\n| $08 | LDA | Absoluto indexado por X | 3 | 4 |\n| $09 | LDA | Absoluto indexado por Y | 3 | 4 |\n| $0A | LDA | Indireto pré-indexado por X | 2 | 5 |\n| $0B | LDA | Indireto pós-indexado por Y | 2 | 5 |\n| $0C | LDA | Relativo à pilha (melhoria didática) | 2 | 3 |\n| $0D | LDX | Imediato | 2 | 2 |\n| $0E | LDX | Página zero | 2 | 3 |\n| $0F | LDX | Página zero indexado por Y | 2 | 3 |\n| $10 | LDX | Absoluto | 3 | 4 |\n| $11 | LDX | Absoluto indexado por Y | 3 | 4 |\n| $12 | LDY | Imediato | 2 | 2 |\n| $13 | LDY | Página zero | 2 | 3 |\n| $14 | LDY | Página zero indexado por X | 2 | 3 |\n| $15 | LDY | Absoluto | 3 | 4 |\n| $16 | LDY | Absoluto indexado por X | 3 | 4 |\n| $17 | STA | Página zero | 2 | 3 |\n| $18 | STA | Página zero indexado por X | 2 | 3 |\n| $19 | STA | Absoluto | 3 | 4 |\n| $1A | STA | Absoluto indexado por X | 3 | 4 |\n| $1B | STA | Absoluto indexado por Y | 3 | 4 |\n| $1C | STA | Indireto pré-indexado por X | 2 | 5 |\n| $1D | STA | Indireto pós-indexado por Y | 2 | 5 |\n| $1E | STA | Relativo à pilha (melhoria didática) | 2 | 3 |\n| $1F | STX | Página zero | 2 | 3 |\n| $20 | STX | Página zero indexado por Y | 2 | 3 |\n| $21 | STX | Absoluto | 3 | 4 |\n| $22 | STY | Página zero | 2 | 3 |\n| $23 | STY | Página zero indexado por X | 2 | 3 |\n| $24 | STY | Absoluto | 3 | 4 |\n| $25 | STZ | Página zero | 2 | 3 |\n| $26 | STZ | Página zero indexado por X | 2 | 3 |\n| $27 | STZ | Absoluto | 3 | 4 |\n| $28 | STZ | Absoluto indexado por X | 3 | 4 |\n| $29 | TAX | Implícito | 1 | 1 |\n| $2A | TAY | Implícito | 1 | 1 |\n| $2B | TXA | Implícito | 1 | 1 |\n| $2C | TYA | Implícito | 1 | 1 |\n| $2D | TSX | Implícito | 1 | 1 |\n| $2E | TXS | Implícito | 1 | 1 |\n| $2F | PHA | Implícito | 1 | 2 |\n| $30 | PHP | Implícito | 1 | 2 |\n| $31 | PHX | Implícito | 1 | 2 |\n| $32 | PHY | Implícito | 1 | 2 |\n| $33 | PLA | Implícito | 1 | 2 |\n| $34 | PLP | Implícito | 1 | 2 |\n| $35 | PLX | Implícito | 1 | 2 |\n| $36 | PLY | Implícito | 1 | 2 |\n| $37 | ADD | Imediato | 2 | 2 |\n| $38 | ADD | Página zero | 2 | 3 |\n| $39 | ADD | Página zero indexado por X | 2 | 3 |\n| $3A | ADD | Absoluto | 3 | 4 |\n| $3B | ADD | Absoluto indexado por X | 3 | 4 |\n| $3C | ADD | Absoluto indexado por Y | 3 | 4 |\n| $3D | ADD | Indireto pré-indexado por X | 2 | 5 |\n| $3E | ADD | Indireto pós-indexado por Y | 2 | 5 |\n| $3F | ADD | Relativo à pilha (melhoria didática) | 2 | 3 |\n| $40 | ADC | Imediato | 2 | 2 |\n| $41 | ADC | Página zero | 2 | 3 |\n| $42 | ADC | Página zero indexado por X | 2 | 3 |\n| $43 | ADC | Absoluto | 3 | 4 |\n| $44 | ADC | Absoluto indexado por X | 3 | 4 |\n| $45 | ADC | Absoluto indexado por Y | 3 | 4 |\n| $46 | ADC | Indireto pré-indexado por X | 2 | 5 |\n| $47 | ADC | Indireto pós-indexado por Y | 2 | 5 |\n| $48 | ADC | Relativo à pilha (melhoria didática) | 2 | 3 |\n| $49 | SUB | Imediato | 2 | 2 |\n| $4A | SUB | Página zero | 2 | 3 |\n| $4B | SUB | Página zero indexado por X | 2 | 3 |\n| $4C | SUB | Absoluto | 3 | 4 |\n| $4D | SUB | Absoluto indexado por X | 3 | 4 |\n| $4E | SUB | Absoluto indexado por Y | 3 | 4 |\n| $4F | SUB | Indireto pré-indexado por X | 2 | 5 |\n| $50 | SUB | Indireto pós-indexado por Y | 2 | 5 |\n| $51 | SUB | Relativo à pilha (melhoria didática) | 2 | 3 |\n| $52 | SBC | Imediato | 2 | 2 |\n| $53 | SBC | Página zero | 2 | 3 |\n| $54 | SBC | Página zero indexado por X | 2 | 3 |\n| $55 | SBC | Absoluto | 3 | 4 |\n| $56 | SBC | Absoluto indexado por X | 3 | 4 |\n| $57 | SBC | Absoluto indexado por Y | 3 | 4 |\n| $58 | SBC | Indireto pré-indexado por X | 2 | 5 |\n| $59 | SBC | Indireto pós-indexado por Y | 2 | 5 |\n| $5A | SBC | Relativo à pilha (melhoria didática) | 2 | 3 |\n| $5B | AND | Imediato | 2 | 2 |\n| $5C | AND | Página zero | 2 | 3 |\n| $5D | AND | Página zero indexado por X | 2 | 3 |\n| $5E | AND | Absoluto | 3 | 4 |\n| $5F | AND | Absoluto indexado por X | 3 | 4 |\n| $60 | AND | Absoluto indexado por Y | 3 | 4 |\n| $61 | AND | Indireto pré-indexado por X | 2 | 5 |\n| $62 | AND | Indireto pós-indexado por Y | 2 | 5 |\n| $63 | AND | Relativo à pilha (melhoria didática) | 2 | 3 |\n| $64 | ORA | Imediato | 2 | 2 |\n| $65 | ORA | Página zero | 2 | 3 |\n| $66 | ORA | Página zero indexado por X | 2 | 3 |\n| $67 | ORA | Absoluto | 3 | 4 |\n| $68 | ORA | Absoluto indexado por X | 3 | 4 |\n| $69 | ORA | Absoluto indexado por Y | 3 | 4 |\n| $6A | ORA | Indireto pré-indexado por X | 2 | 5 |\n| $6B | ORA | Indireto pós-indexado por Y | 2 | 5 |\n| $6C | ORA | Relativo à pilha (melhoria didática) | 2 | 3 |\n| $6D | EOR | Imediato | 2 | 2 |\n| $6E | EOR | Página zero | 2 | 3 |\n| $6F | EOR | Página zero indexado por X | 2 | 3 |\n| $70 | EOR | Absoluto | 3 | 4 |\n| $71 | EOR | Absoluto indexado por X | 3 | 4 |\n| $72 | EOR | Absoluto indexado por Y | 3 | 4 |\n| $73 | EOR | Indireto pré-indexado por X | 2 | 5 |\n| $74 | EOR | Indireto pós-indexado por Y | 2 | 5 |\n| $75 | EOR | Relativo à pilha (melhoria didática) | 2 | 3 |\n| $76 | BIT | Imediato | 2 | 2 |\n| $77 | BIT | Página zero | 2 | 3 |\n| $78 | BIT | Absoluto | 3 | 4 |\n| $79 | CMP | Imediato | 2 | 2 |\n| $7A | CMP | Página zero | 2 | 3 |\n| $7B | CMP | Página zero indexado por X | 2 | 3 |\n| $7C | CMP | Absoluto | 3 | 4 |\n| $7D | CMP | Absoluto indexado por X | 3 | 4 |\n| $7E | CMP | Absoluto indexado por Y | 3 | 4 |\n| $7F | CMP | Indireto pré-indexado por X | 2 | 5 |\n| $80 | CMP | Indireto pós-indexado por Y | 2 | 5 |\n| $81 | CMP | Relativo à pilha (melhoria didática) | 2 | 3 |\n| $82 | CPX | Imediato | 2 | 2 |\n| $83 | CPX | Página zero | 2 | 3 |\n| $84 | CPX | Absoluto | 3 | 4 |\n| $85 | CPY | Imediato | 2 | 2 |\n| $86 | CPY | Página zero | 2 | 3 |\n| $87 | CPY | Absoluto | 3 | 4 |\n| $88 | INC | Acumulador | 1 | 1 |\n| $89 | INC | Página zero | 2 | 4 |\n| $8A | INC | Página zero indexado por X | 2 | 4 |\n| $8B | INC | Absoluto | 3 | 5 |\n| $8C | INC | Absoluto indexado por X | 3 | 5 |\n| $8D | DEC | Acumulador | 1 | 1 |\n| $8E | DEC | Página zero | 2 | 4 |\n| $8F | DEC | Página zero indexado por X | 2 | 4 |\n| $90 | DEC | Absoluto | 3 | 5 |\n| $91 | DEC | Absoluto indexado por X | 3 | 5 |\n| $92 | INX | Implícito | 1 | 1 |\n| $93 | INY | Implícito | 1 | 1 |\n| $94 | DEX | Implícito | 1 | 1 |\n| $95 | DEY | Implícito | 1 | 1 |\n| $96 | ASL | Acumulador | 1 | 1 |\n| $97 | ASL | Página zero | 2 | 4 |\n| $98 | ASL | Página zero indexado por X | 2 | 4 |\n| $99 | ASL | Absoluto | 3 | 5 |\n| $9A | ASL | Absoluto indexado por X | 3 | 5 |\n| $9B | LSR | Acumulador | 1 | 1 |\n| $9C | LSR | Página zero | 2 | 4 |\n| $9D | LSR | Página zero indexado por X | 2 | 4 |\n| $9E | LSR | Absoluto | 3 | 5 |\n| $9F | LSR | Absoluto indexado por X | 3 | 5 |\n| $A0 | ROL | Acumulador | 1 | 1 |\n| $A1 | ROL | Página zero | 2 | 4 |\n| $A2 | ROL | Página zero indexado por X | 2 | 4 |\n| $A3 | ROL | Absoluto | 3 | 5 |\n| $A4 | ROL | Absoluto indexado por X | 3 | 5 |\n| $A5 | ROR | Acumulador | 1 | 1 |\n| $A6 | ROR | Página zero | 2 | 4 |\n| $A7 | ROR | Página zero indexado por X | 2 | 4 |\n| $A8 | ROR | Absoluto | 3 | 5 |\n| $A9 | ROR | Absoluto indexado por X | 3 | 5 |\n| $AA | JMP | Absoluto | 3 | 3 |\n| $AB | JMP | Indireto (só JMP) | 3 | 5 |\n| $AC | JSR | Absoluto | 3 | 5 |\n| $AD | RTS | Implícito | 1 | 3 |\n| $AE | RTI | Implícito | 1 | 4 |\n| $AF | BEQ | Relativo (desvios) | 2 | 2 |\n| $B0 | BNE | Relativo (desvios) | 2 | 2 |\n| $B1 | BCS | Relativo (desvios) | 2 | 2 |\n| $B2 | BCC | Relativo (desvios) | 2 | 2 |\n| $B3 | BMI | Relativo (desvios) | 2 | 2 |\n| $B4 | BPL | Relativo (desvios) | 2 | 2 |\n| $B5 | BVS | Relativo (desvios) | 2 | 2 |\n| $B6 | BVC | Relativo (desvios) | 2 | 2 |\n| $B7 | BRA | Relativo (desvios) | 2 | 2 |\n| $B8 | CLC | Implícito | 1 | 1 |\n| $B9 | SEC | Implícito | 1 | 1 |\n| $BA | CLI | Implícito | 1 | 1 |\n| $BB | SEI | Implícito | 1 | 1 |\n| $BC | CLV | Implícito | 1 | 1 |\n\n## Registradores de E/S predefinidos no assembler\n\nTodos estes nomes podem ser usados diretamente no Assembly (`STA CONSOLE_CHAR`).\n\n| Nome | Endereço |\n|---|---|\n| `PPU_CTRL` | $6000 |\n| `PPU_MASK` | $6001 |\n| `PPU_STATUS` | $6002 |\n| `OAM_ADDR` | $6003 |\n| `OAM_DATA` | $6004 |\n| `SCROLL_X` | $6005 |\n| `SCROLL_XH` | $6006 |\n| `SCROLL_Y` | $6007 |\n| `SCROLL_YH` | $6008 |\n| `VRAM_ADDR_HI` | $6009 |\n| `VRAM_ADDR_LO` | $600A |\n| `VRAM_DATA` | $600B |\n| `OAM_DMA` | $600C |\n| `SPLIT_Y` | $600D |\n| `COL_A` | $600E |\n| `COL_B` | $600F |\n| `BMP_X` | $6010 |\n| `BMP_Y` | $6011 |\n| `BMP_COLOR` | $6012 |\n| `BMP_FILL` | $6013 |\n| `VRAM_INC` | $6014 |\n| `APU_P1` | $6040 |\n| `APU_P2` | $6048 |\n| `APU_TRI` | $6050 |\n| `APU_NOISE` | $6058 |\n| `APU_ENABLE` | $6060 |\n| `APU_MASTER` | $6061 |\n| `PAD1` | $6080 |\n| `PAD1_PRESS` | $6081 |\n| `PAD1_REL` | $6082 |\n| `PAD2` | $6083 |\n| `PAD2_PRESS` | $6084 |\n| `PAD2_REL` | $6085 |\n| `KEY_CHAR` | $6086 |\n| `FRAME_LO` | $6090 |\n| `FRAME_HI` | $6091 |\n| `RNG` | $6092 |\n| `CONSOLE_CHAR` | $6094 |\n| `PRINT_U8` | $6095 |\n| `PRINT_LO` | $6096 |\n| `PRINT_HI` | $6097 |\n| `VEC_NMI` | $FFFA |\n| `VEC_RESET` | $FFFC |\n| `VEC_IRQ` | $FFFE |\n\n## Mapa de memória\n\n| Faixa | Região | Uso |\n|---|---|---|\n| $0000–$00FF | Página zero | Variáveis rápidas e ponteiros (modos zp, (zp),Y). O runtime C usa $00–$1F. |\n| $0100–$01FF | Pilha | Pilha de hardware. SP aponta para a próxima posição livre ($0100+SP). |\n| $0200–$02FF | Cópia da OAM | Convenção: 64 sprites × 4 bytes enviados à PPU por DMA (OAM_DMA ← $02). |\n| $0300–$5FFF | RAM geral | Dados do programa. Variáveis globais do Wakatta C começam em $0300. |\n| $6000–$603F | PPU | Registradores do hardware gráfico. |\n| $6040–$607F | APU | Registradores do hardware sonoro. |\n| $6080–$608F | Entrada | Controles e teclado. |\n| $6090–$60FF | Sistema | Contador de quadros, gerador aleatório, console de depuração. |\n| $6100–$7FFF | Reservado | Não mapeado: leitura devolve 0; escrita é ignorada e gera aviso. |\n| $8000–$FFF9 | ROM | Programa e dados constantes. Escritas são bloqueadas e geram aviso. |\n| $FFFA–$FFFF | Vetores | $FFFA NMI · $FFFC RESET · $FFFE IRQ (endereços de 16 bits). |\n"},{"caminho":"docs/06-memoria.md","titulo":"6. Memória","texto":"# 6. Memória\n\nA CPU enxerga **65 536 endereços** ($0000–$FFFF), cada um com um byte. Nem todos são RAM: alguns são ROM, outros são registradores de dispositivos.\n\n## Mapa de memória\n\n| Faixa | Região | Uso |\n|---|---|---|\n| $0000–$00FF | **Página zero** | variáveis rápidas e ponteiros. O runtime do C usa $00–$1F |\n| $0100–$01FF | **Pilha** | endereços de retorno, registradores salvos, parâmetros e locais do C |\n| $0200–$02FF | **Cópia da OAM** | convenção: 64 sprites × 4 bytes, enviados à PPU por DMA |\n| $0300–$5FFF | **RAM geral** | dados do programa; as globais do C começam em $0300 |\n| $6000–$603F | **PPU** | vídeo |\n| $6040–$607F | **APU** | som |\n| $6080–$608F | **Entrada** | controles e teclado |\n| $6090–$60FF | **Sistema** | contador de quadros, números aleatórios, console |\n| $6100–$7FFF | **Reservado** | lê 0; escrita é ignorada e gera aviso |\n| $8000–$FFF9 | **ROM** | programa e dados constantes; escrita bloqueada com aviso |\n| $FFFA–$FFFF | **Vetores** | NMI, RESET, IRQ |\n\n## Por que a página zero é especial\n\n`LDA $10` ocupa **2 bytes** e custa 3 ciclos; `LDA $3010` ocupa **3 bytes** e custa 4. Além disso, os modos indiretos `(zp),Y` e `(zp,X)` só aceitam ponteiros na página zero. Por isso o compilador C guarda ali seus temporários (`__t0`–`__t7` em $00–$07) e ponteiros (`__ptr` em $10, `__ptr2` em $12).\n\n## RAM × ROM\n\nO programa montado é gravado a partir de **$8000** (ROM). Tentar escrever na ROM não muda nada e gera o aviso `Escrita em ROM ignorada: $xxxx` — um erro comum ao usar um ponteiro errado.\n\nQuando você aperta **Reset**, a máquina restaura **a imagem original do programa**: a ROM volta igual e a RAM volta aos valores iniciais (variáveis globais do C são copiadas da ROM para a RAM pelo código de partida `crt0`).\n\n## Visualizando a memória\n\nNa aba **Memória**:\n\n- digite um endereço (`$0300`) ou use os atalhos (Pág. zero, Pilha, OAM, RAM, E/S, ROM, Vetores);\n- bytes **alterados** desde a última atualização ficam laranja;\n- o contorno marca o PC e o sublinhado marca o topo da pilha;\n- a coluna da direita mostra os bytes como texto.\n\nA leitura feita pelo painel **não perturba** o hardware: ler $6002 pelo painel não limpa o VBlank, e ler $6092 não sorteia um número novo.\n\n## Como o C usa a memória\n\n| O quê | Onde |\n|---|---|\n| código das funções | ROM a partir de $8000 |\n| `const` (tabelas, textos) | ROM |\n| variáveis globais e `static` | RAM a partir de $0300 |\n| vetores locais | memória estática (como `static`) |\n| parâmetros e variáveis locais simples | pilha ($0100–$01FF) |\n| temporários do compilador | página zero ($00–$1F) |\n\nA IDE informa ao compilar quantos bytes de ROM e de RAM global o programa usa.\n"},{"caminho":"docs/07-assembly.md","titulo":"7. Programando em Assembly","texto":"# 7. Programando em Assembly\n\n## Formato de uma linha\n\n    rotulo:  MNEMONICO operando   ; comentário\n\n- **Rótulos** terminam com `:` e marcam endereços. Rótulos que começam com `@` são **locais**: valem só até o próximo rótulo normal, então `@laco` pode se repetir em sub-rotinas diferentes.\n- **Comentários** começam com `;` ou `//`.\n- Maiúsculas e minúsculas são equivalentes nos mnemônicos e diretivas.\n\n## Constantes e expressões\n\n    VIDAS = 3              ; constante\n    .EQU BASE, $40         ; outra forma\n            LDA #VIDAS+1\n            STA BASE*2\n            LDA #<mensagem ; byte baixo do endereço\n            LDX #>mensagem ; byte alto\n    aqui:   JMP *          ; * é o endereço atual (laço infinito)\n\nOperadores: `+ - * / %`, `& | ^ ~`, `<< >>`, parênteses, e os prefixos `<` (byte baixo) e `>` (byte alto).\n\nTodos os registradores de E/S têm nomes predefinidos (`PPU_CTRL`, `BMP_COLOR`, `PAD1`, `CONSOLE_CHAR`…). A lista completa está no capítulo 5.\n\n## Diretivas\n\n| Diretiva | Exemplo | Efeito |\n|---|---|---|\n| `.ORG` | `.ORG $9000` | continua a montagem neste endereço |\n| `.BYTE` | `.BYTE 1, $FF, 'A'` | bytes |\n| `.WORD` | `.WORD inicio, $1234` | palavras de 16 bits (little-endian) |\n| `.TEXT` | `.TEXT \"OLA\"` | texto sem terminador |\n| `.ASCIIZ` | `.ASCIIZ \"OLA\"` | texto terminado em 0 |\n| `.RES` | `.RES 10, 0` | reserva n bytes (com valor opcional) |\n| `.ALIGN` | `.ALIGN 256` | avança até um múltiplo |\n| `.EQU` | `.EQU N, 5` | define constante |\n| `.LINE` | `.LINE 12` | associa o código seguinte a uma linha de C (usada pelo compilador) |\n\n## Ponto de entrada e vetores\n\nO programa começa em `$8000` por padrão. A execução inicia no rótulo **`inicio`** (se existir). Para tratar interrupções, defina os vetores no fim da ROM:\n\n            .ORG $FFFA\n            .WORD nmi, inicio, 0     ; NMI, RESET, IRQ\n\n## Mensagens de erro\n\nO assembler faz duas passagens e reúne **todos** os erros, com linha e coluna. Clique no erro para ir à linha.\n\n| Mensagem | Significado |\n|---|---|\n| `Instrução desconhecida: \"FOO\"` | mnemônico inexistente |\n| `STA não aceita o modo Imediato (#n). Modos válidos: …` | combinação inválida; a mensagem lista os modos aceitos |\n| `Imediato 300 fora de −128..255` | imediato grande demais (use `#<valor` / `#>valor`) |\n| `Rótulo duplicado: \"x\"` | o mesmo rótulo definido duas vezes |\n| `Rótulo ou constante não definido: \"x\"` | símbolo inexistente |\n| `Desvio para $xxxx fora do alcance … Use JMP.` | desvios relativos alcançam só −128..127 bytes |\n| `Segmentos sobrepostos: …` | dois `.ORG` gravariam no mesmo lugar |\n| `A constante \"N\" usa símbolo ainda não definido` | constantes (`=`, `.EQU`) precisam ser definidas antes do uso |\n\n## Listagem\n\nA aba **Listagem** mostra, para cada linha, o endereço e os bytes gerados:\n\n    $8000  04 05       inicio: LDA #5\n\nÉ a melhor forma de ver o **tamanho** de cada instrução e confirmar os opcodes do capítulo 5.\n\n## Padrões úteis\n\n**Laço com contador**\n\n            LDX #10\n    @laco:  ...\n            DEX\n            BNE @laco\n\n**Percorrer um texto**\n\n            LDX #0\n    @c:     LDA msg,X\n            BEQ @fim\n            STA CONSOLE_CHAR\n            INX\n            BNE @c\n    @fim:\n\n**Sincronizar com o vídeo**\n\n    laco:   WAI              ; dorme até o VBlank\n            ...              ; atualiza o jogo\n            JMP laco\n\nVeja os exemplos 06 a 17 do modo Assembly.\n"},{"caminho":"docs/08-pilha-e-subrotinas.md","titulo":"8. Pilha e sub-rotinas","texto":"# 8. Pilha e sub-rotinas\n\n## A pilha\n\nA pilha ocupa a página $0100–$01FF e **cresce para baixo**. O registrador SP guarda o deslocamento da **próxima posição livre**: o endereço é `$0100 + SP`.\n\n| Operação | Efeito |\n|---|---|\n| `PHA` | M[$0100+SP] ← A; SP ← SP − 1 |\n| `PLA` | SP ← SP + 1; A ← M[$0100+SP] |\n| `PHX`/`PHY`/`PHP` | o mesmo para X, Y e P |\n\nCom SP = $FF a pilha está vazia. A CPU detecta e **para com erro** se ela estourar (empilhar além de $0100) ou se for desempilhada vazia — erros silenciosos em máquinas reais, visíveis aqui.\n\n## JSR e RTS\n\n`JSR destino` empilha o endereço de retorno (byte alto, depois baixo) e salta. `RTS` desempilha e volta.\n\n> Diferença didática: a Wakatta8bits empilha o **endereço da instrução seguinte**. O 6502 empilha esse endereço menos 1. O comportamento observável é o mesmo; o valor na pilha fica mais fácil de entender.\n\n## Passando parâmetros\n\n1. **Em registradores**: rápido, mas só 3 bytes (A, X, Y).\n2. **Em variáveis fixas** (página zero): exemplo 07, que passa o endereço do texto em $20/$21.\n3. **Na pilha**: o jeito do compilador C, que permite recursão.\n\n## O modo relativo à pilha `n,S`\n\n`LDA n,S` lê `M[$0100 + SP + n]`. Logo após um `JSR`:\n\n| Endereço | Conteúdo |\n|---|---|\n| 1,S | byte baixo do retorno |\n| 2,S | byte alto do retorno |\n| 3,S | último byte empilhado antes do JSR |\n| 4,S | o anterior… |\n\nO exemplo **04 — A pilha** usa `LDA 3,S` para ler um parâmetro sem desempilhar.\n\n## A convenção de chamada do Wakatta C\n\n- Os argumentos são avaliados da **direita para a esquerda** e empilhados com **2 bytes cada** (mesmo um `char`).\n- Quem chama remove os argumentos depois do retorno.\n- O valor de retorno volta em **A** (byte baixo) e **X** (byte alto).\n- Variáveis locais simples ficam na pilha; o compilador ajusta SP na entrada da função e acessa tudo com `n,S`.\n\nPara `f(1, 2)`, logo na entrada de `f`: o primeiro parâmetro está em 3,S/4,S e o segundo em 5,S/6,S.\n\nIsso permite recursão (exemplo C **05 — Recursão e a pilha**). Mas a pilha tem só 256 bytes: cada chamada gasta pelo menos 2 bytes de retorno mais 2 por argumento e o espaço das locais. Na prática, a recursão passa de algumas dezenas de níveis sem problema, mas 100 níveis de uma função simples já estouram a pilha — e a máquina avisa.\n\n## Interrupções e a pilha\n\nAo entrar numa interrupção a CPU empilha **PC e P**. `RTI` desempilha os dois. Se a rotina usa A, X ou Y, ela mesma deve salvá-los (`PHA` … `PLA`), como no exemplo 14.\n"},{"caminho":"docs/09-entrada-e-saida.md","titulo":"9. Entrada e saída","texto":"# 9. Entrada e saída\n\nTodos os dispositivos são acessados por endereços ($6000–$60FF). Escrever ou ler esses endereços **tem efeito**: por isso o compilador e o otimizador nunca removem acessos a eles (em C, os registradores são declarados `volatile`).\n\n## Controles ($6080–$6086)\n\n| Endereço | Nome | Leitura |\n|---|---|---|\n| $6080 | `PAD1` | botões pressionados agora (controle 1) |\n| $6081 | `PAD1_PRESS` | botões que **acabaram de ser apertados** neste quadro |\n| $6082 | `PAD1_REL` | botões que **acabaram de ser soltos** neste quadro |\n| $6083–$6085 | `PAD2…` | o mesmo para o controle 2 |\n| $6086 | `KEY_CHAR` | próximo caractere digitado (fila; 0 se vazia) |\n\nBits dos botões:\n\n| bit | 7 | 6 | 5 | 4 | 3 | 2 | 1 | 0 |\n|---|---|---|---|---|---|---|---|---|\n| botão | A | B | SELECT | START | UP | DOWN | LEFT | RIGHT |\n\nO estado é **amostrado uma vez por quadro**. As bordas (PRESS/REL) são uma melhoria didática: no hardware original o programa precisaria guardar o estado anterior e comparar. Com elas, \"apertou START\" é só:\n\n    LDA PAD1_PRESS\n    AND #$10\n    BNE comecar\n\n## Sistema ($6090–$6097)\n\n| Endereço | Nome | Função |\n|---|---|---|\n| $6090/$6091 | `FRAME_LO/HI` | contador de quadros desde o reset (16 bits) |\n| $6092 | `RNG` | **cada leitura** devolve um byte pseudoaleatório (LFSR de 16 bits); escrever define a semente |\n| $6094 | `CONSOLE_CHAR` | escreve um caractere no console da IDE |\n| $6095 | `PRINT_U8` | imprime o byte em decimal (0–255) |\n| $6096/$6097 | `PRINT_LO/HI` | escreva o byte baixo e depois o alto: imprime o número de 16 bits com sinal |\n\nO gerador começa sempre da mesma semente, então o \"acaso\" se repete a cada reset — ótimo para testes e para depurar. Para variar, use a semente baseada no momento em que o jogador aperta START (por exemplo, escrevendo `FRAME_LO` em `RNG`).\n\n## Vídeo e som\n\nOs registradores da PPU ($6000–$6014) e da APU ($6040–$6061) estão nos capítulos 11 e 13.\n\n## O que a aba Barramento mostra\n\nAo executar uma instrução com **Passo**, cada acesso aparece numa tabela: leitura ou escrita, endereço, dado e dispositivo. Para `STA CONSOLE_CHAR` você verá três leituras de memória (opcode e dois bytes de endereço) seguidas de uma **escrita no dispositivo Sistema**. É a forma mais direta de entender E/S mapeada em memória.\n"},{"caminho":"docs/10-interrupcoes-e-tempo.md","titulo":"10. Interrupções e tempo","texto":"# 10. Interrupções e tempo\n\n## O quadro\n\nCada quadro dura **29 868 ciclos** (262 linhas de 114 ciclos):\n\n    linhas 0–239    a PPU desenha a tela, linha por linha\n    linha 240       ociosa\n    linha 241       início do VBlank: flag VBlank = 1, NMI (se ligada), WAI acorda\n    linhas 242–261  intervalo vertical\n    fim da linha 261: fim do quadro (áudio gerado, controles amostrados)\n\n## Três formas de esperar o próximo quadro\n\n**1. Testar o flag (polling)** — gasta ciclos à toa:\n\n    @espera: LDA PPU_STATUS    ; bit 7 = VBlank; a leitura limpa o bit\n             BPL @espera\n\n**2. `WAI`** — a CPU dorme até o VBlank (sem gastar instruções). É o que a função `wait_vblank()` da biblioteca usa:\n\n    laco:  WAI\n           ...trabalho do quadro...\n           JMP laco\n\n**3. Interrupção NMI** — o hardware chama a sua rotina automaticamente:\n\n            LDA #$80\n            STA PPU_CTRL        ; bit 7: NMI no VBlank\n    ...\n    nmi:    PHA                 ; salva o que for usar\n            ...\n            PLA\n            RTI\n            .ORG $FFFA\n            .WORD nmi, inicio, 0\n\nO exemplo **14 — Interrupção NMI no VBlank** troca a cor do fundo a cada 30 quadros enquanto o programa principal fica num laço vazio.\n\n## O que acontece numa interrupção\n\n1. A instrução atual termina.\n2. A CPU empilha PC (2 bytes) e P (1 byte).\n3. Liga a flag I e salta para o endereço do vetor ($FFFA para NMI).\n4. Custo: **7 ciclos**.\n5. `RTI` desempilha P e PC e o programa continua de onde parou.\n\nA NMI **não pode ser mascarada** pela flag I. A IRQ (vetor $FFFE) respeita a flag I, mas nenhum dispositivo desta versão gera IRQ.\n\n## Orçamento de ciclos\n\nTudo o que um jogo faz num quadro precisa caber em 29 868 ciclos. Se não couber, o próximo `WAI` só acorda no VBlank seguinte e o jogo fica em **câmera lenta** (30 quadros/s em vez de 60). O capítulo 17 mostra quanto custa cada função da biblioteca.\n\n## DMA\n\nEscrever um número de página em `OAM_DMA` ($600C) copia os 256 bytes daquela página para a memória de sprites da PPU. A CPU fica parada durante a cópia: **512 ciclos**. Faça isso uma vez por quadro, durante o VBlank (é o que `wait_vblank()` faz).\n"},{"caminho":"docs/11-ppu-video.md","titulo":"11. PPU — o processador de vídeo","texto":"# 11. PPU — o processador de vídeo\n\nA PPU gera uma imagem de **256 × 240 pixels** a 60 quadros por segundo, desenhando **uma linha de cada vez** enquanto a CPU trabalha.\n\n## Camadas\n\nCada pixel é decidido em quatro etapas, do fundo para a frente:\n\n1. **Cor de fundo** (backdrop): a entrada `$3F00` da paleta.\n2. **Camada bitmap**: 256 × 240 pixels com um byte de cor cada. O valor **0 é transparente**.\n3. **Fundo de tiles**: o tilemap, com rolagem. A cor 0 de cada tile é transparente.\n4. **Sprites**: até 64 objetos móveis; a cor 0 é transparente.\n\n`PPU_MASK` liga e desliga as camadas: bit 0 bitmap, bit 1 tiles, bit 2 sprites (padrão `$07`, todas ligadas).\n\nA camada bitmap é uma **melhoria didática**: permite desenhar pixel a pixel nas primeiras aulas, antes de entender tiles. O hardware original tem apenas tiles e sprites.\n\n## A paleta mestra (256 cores)\n\nÍndice da cor = **matiz × 16 + luminosidade**.\n\n- Linha 0 (`$00`–`$0F`): tons de cinza, de preto (`$00`) a branco (`$0F`).\n- Linhas 1–15: 15 matizes (vermelho `$1x`, laranja `$2x`, âmbar `$3x`, amarelo `$4x`, lima `$5x`, verde-claro `$6x`, verde `$7x`, verde-água `$8x`, ciano `$9x`, azul-céu `$Ax`, azul `$Bx`, anil `$Cx`, violeta `$Dx`, magenta `$Ex`, rosa `$Fx`).\n- Luminosidade 0 = quase preto, 8 = cor viva, 15 = quase branco.\n\nVeja todas no exemplo **11 — A paleta de 256 cores** e na aba **Paleta e tiles**.\n\n## Memória de vídeo (VRAM, 16 KB)\n\nA VRAM **não** está no mapa da CPU: é acessada por portas.\n\n| Endereço VRAM | Conteúdo |\n|---|---|\n| $0000–$0FFF | padrões (desenhos) dos 256 tiles de fundo |\n| $1000–$1FFF | padrões dos 256 tiles de sprite |\n| $2000–$2EFF | **tilemap**: 64 × 60 tiles (um byte = número do tile) |\n| $3000–$3EFF | **atributos**: um byte por tile do tilemap |\n| $3F00–$3F1F | **paleta RAM**: 8 subpaletas de 4 cores |\n\nPara escrever: `VRAM_ADDR_HI`, `VRAM_ADDR_LO` e depois `VRAM_DATA` quantas vezes quiser — o endereço avança sozinho de `VRAM_INC` (1 por padrão; 64 desce uma linha do tilemap).\n\n## Tiles (8 × 8, 2 bits por pixel)\n\nCada tile ocupa 16 bytes: 8 bytes do **plano 0** (bit baixo de cada pixel) e 8 do **plano 1** (bit alto). Cada pixel vale 0–3 e escolhe uma das 4 cores da subpaleta.\n\n    linha:  . # # # # # # .     plano 0: %01111110 = $7E\n            cores 0 1 1 2 2 1 1 0   plano 1: %00011000 = $18\n\nA **ROM de caracteres** já vem gravada: o tile de número igual ao código ASCII desenha a letra (`'A'` = tile 65; minúsculas repetem as maiúsculas). O tile 1 é um bloco sólido. Os tiles 128–255 estão livres para os seus desenhos.\n\n## Atributos (por tile)\n\n| Bits | Significado |\n|---|---|\n| 0–1 | subpaleta de fundo (0–3) |\n| 6 | espelhar horizontalmente |\n| 7 | espelhar verticalmente |\n\nDiferente do hardware original (atributos por bloco de 16 × 16), aqui **cada tile tem sua própria subpaleta** — mais simples de entender.\n\n## Paleta RAM\n\n| Endereço | Uso |\n|---|---|\n| $3F00 | cor de fundo |\n| $3F01–$3F03 | subpaleta de fundo 0 (cores 1–3) |\n| $3F05–$3F07, $3F09–$3F0B, $3F0D–$3F0F | subpaletas de fundo 1, 2 e 3 |\n| $3F11–$3F13 … $3F1D–$3F1F | subpaletas de sprite 0–3 |\n\nAs entradas $3F04, $3F08… (cor 0 das subpaletas) não são usadas: a cor 0 é sempre transparente. Na biblioteca C, `palette_set(i, cor)` escreve em `$3F00 + i`.\n\n## Sprites\n\nA OAM (memória de sprites, 256 bytes) guarda 64 sprites × 4 bytes:\n\n| Byte | Conteúdo |\n|---|---|\n| 0 | Y (240 ou mais esconde o sprite) |\n| 1 | número do tile (na tabela de sprites) |\n| 2 | atributos: bits 0–1 subpaleta, bit 5 atrás do fundo, bit 6 espelho H, bit 7 espelho V |\n| 3 | X |\n\n- **Prioridade**: o sprite de menor número fica na frente.\n- **Limite**: no máximo **16 sprites por linha**. O 17º não aparece e liga o flag de overflow.\n- **8 × 16**: com `PPU_CTRL` bit 5, cada sprite usa dois tiles (par e ímpar seguinte).\n- **Colisão por hardware**: quando dois sprites têm pixels opacos no mesmo lugar, `PPU_STATUS` bit 4 liga e `COL_A`/`COL_B` informam quais foram (exemplo 17).\n- **Sprite 0 hit**: bit 6 de `PPU_STATUS` liga quando o sprite 0 cobre um pixel opaco do fundo.\n\nA convenção é montar a OAM na RAM em $0200–$02FF e copiar tudo de uma vez com `OAM_DMA` (512 ciclos).\n\n## Rolagem (scroll) e divisão de tela\n\nO tilemap tem 512 × 480 pixels, o dobro da tela em cada direção, e **dá a volta** nas bordas. `SCROLL_X`/`SCROLL_XH` e `SCROLL_Y`/`SCROLL_YH` (9 bits cada) escolhem o canto da janela visível.\n\n`SPLIT_Y` = n faz as **n primeiras linhas da tela ignorarem a rolagem** — ideal para um placar fixo. É uma melhoria didática; no hardware original isso exige truques de temporização.\n\n## Registradores ($6000–$6014)\n\n| Endereço | Nome | Função |\n|---|---|---|\n| $6000 | `PPU_CTRL` | bit 7: NMI no VBlank · bit 5: sprites 8 × 16 |\n| $6001 | `PPU_MASK` | bit 0 bitmap · bit 1 tiles · bit 2 sprites |\n| $6002 | `PPU_STATUS` | bit 7 VBlank (a leitura limpa) · bit 6 sprite 0 · bit 5 overflow · bit 4 colisão |\n| $6003/$6004 | `OAM_ADDR`/`OAM_DATA` | acesso byte a byte à OAM |\n| $6005–$6008 | `SCROLL_X`, `SCROLL_XH`, `SCROLL_Y`, `SCROLL_YH` | rolagem (9 bits) |\n| $6009/$600A | `VRAM_ADDR_HI/LO` | endereço da VRAM |\n| $600B | `VRAM_DATA` | lê/escreve a VRAM e avança o endereço |\n| $600C | `OAM_DMA` | copia a página n×$100 da RAM para a OAM |\n| $600D | `SPLIT_Y` | linhas fixas no topo |\n| $600E/$600F | `COL_A`/`COL_B` | sprites da primeira colisão do quadro |\n| $6010/$6011 | `BMP_X`/`BMP_Y` | posição do pixel na camada bitmap |\n| $6012 | `BMP_COLOR` | escrever pinta o pixel e avança X |\n| $6013 | `BMP_FILL` | preenche toda a camada bitmap |\n| $6014 | `VRAM_INC` | incremento do endereço da VRAM |\n\nOs flags de colisão, overflow e sprite 0 são zerados no fim de cada quadro.\n"},{"caminho":"docs/12-graficos-na-pratica.md","titulo":"12. Gráficos na prática","texto":"# 12. Gráficos na prática\n\n## Nível 1 — pixels (camada bitmap)\n\nO jeito mais simples de desenhar: três registradores.\n\n    LDA #120\n    STA BMP_X\n    LDA #100\n    STA BMP_Y\n    LDA #$17        ; vermelho\n    STA BMP_COLOR   ; pinta (120,100) e avança para (121,100)\n\nEm C:\n\n    screen_clear(SKY);\n    draw_pixel(10, 20, RED);\n    draw_rect(40, 120, 70, 60, ORANGE);\n\nExemplos: Assembly **10** e **11**, C **06**.\n\n**Limitação**: desenhar um pixel custa algumas instruções; redesenhar a tela toda a cada quadro é impossível dentro do orçamento de 29 868 ciclos (a tela tem 61 440 pixels). Por isso os jogos usam tiles e sprites.\n\n## Nível 2 — tiles e texto\n\n    video_mode(MODE_TILES);\n    palette_set(0, DARK_BLUE);\n    palette_set(1, WHITE);\n    draw_text(8, 4, \"WAKATTA 8 BITS\", PAL0);   /* coluna, linha, texto, subpaleta */\n    draw_number(14, 16, 2026, 4, PAL0);\n\nPara criar seu próprio desenho, use `tile_from_text` com 64 caracteres de `'0'` a `'3'`:\n\n    tile_from_text(128,\n        \"00011000\"\n        \"00111100\"\n        \"01122110\"\n        \"11222211\"\n        \"11222211\"\n        \"01122110\"\n        \"00111100\"\n        \"00033000\");\n    draw_tile(10, 12, 128, PAL1);\n\nExemplos: Assembly **12**, C **07**.\n\n## Nível 3 — sprites\n\n    sprite_from_text(1, \"...64 caracteres...\");\n    palette_set(17, YELLOW);            /* subpaleta de sprite 0: entradas 17, 18, 19 */\n    sprites_clear();\n    while (1) {\n        sprite_set(0, x, y, 1, 0);       /* sprite 0, tile 1, atributos 0 */\n        wait_vblank();                   /* espera o VBlank e envia a OAM por DMA */\n    }\n\n`sprite_set` só altera a cópia da OAM em $0200; a PPU recebe tudo de uma vez no próximo `wait_vblank()` (ou `sprite_update()`).\n\nPara personagens maiores, junte sprites: um 16 × 16 são 4 sprites de 8 × 8. Para olhar para o outro lado, use `FLIP_H` **e troque a ordem** dos sprites da esquerda e da direita (veja `sprite16` em WAKATTA BROS).\n\nExemplos: Assembly **13** e **17**, C **08**, **09** e **12**.\n\n## Nível 4 — rolagem\n\n    camera_set(cx, cy);      /* janela visível dentro do mapa de 512 × 480 */\n    split_set(16);           /* as 16 primeiras linhas não rolam (placar) */\n\nPara mundos maiores que 512 pixels, desenhe as colunas novas pouco antes de elas entrarem na tela, por cima das que já saíram: o tilemap funciona como um **buffer circular** (capítulo 19). Exemplos: Assembly **16**, C **11**, jogos Nave, Shooter, Invasores e WAKATTA BROS.\n\n## O editor de tiles da IDE\n\nNa aba **Paleta e tiles**:\n\n1. Escolha a tabela (fundo ou sprites) e o número do tile.\n2. **Ler da VRAM** carrega o desenho atual (por exemplo, a letra A no tile 65).\n3. Pinte com as 4 cores (a cor 0 é transparente em sprites).\n4. **Gravar na VRAM** atualiza a máquina na hora.\n5. Copie o código gerado: a chamada `tile_from_text`/`sprite_from_text` para C ou os 16 bytes `.BYTE` para Assembly.\n\nNa mesma aba, clique numa entrada da paleta RAM e depois numa cor da paleta mestra para trocá-la ao vivo; **Gerar código da paleta** produz as chamadas `palette_set` correspondentes.\n\n## Dicas\n\n- Desligue o vídeo (`video_mode(0)`) antes de desenhar muitos tiles se não quiser que o jogador veja o desenho acontecendo.\n- `tilemap_fill(' ', PAL0)` limpa o tilemap inteiro rapidamente (laço em Assembly).\n- Use uma subpaleta diferente para cada tipo de objeto: muda a cor sem desenhar de novo.\n"},{"caminho":"docs/13-apu-som.md","titulo":"13. APU — o processador de som","texto":"# 13. APU — o processador de som\n\nA APU sintetiza o som **amostra por amostra**, em JavaScript puro, a partir dos registradores. Nenhum arquivo de áudio é usado: toda música e todo efeito dos exemplos e jogos é gerado pelo programa.\n\n## Canais\n\n| Canal | Base | Forma de onda | Uso típico |\n|---|---|---|---|\n| Pulse 1 | $6040 | quadrada, ciclo de trabalho 12,5/25/50/75 % | efeitos, melodia |\n| Pulse 2 | $6048 | quadrada | melodia (usado pelo sequenciador `music_play`) |\n| Triangle | $6050 | triangular | baixo, efeitos graves |\n| Noise | $6058 | ruído (registrador de deslocamento) | explosões, percussão |\n\n## Registradores de cada canal (base + n)\n\n| +n | Nome | Função |\n|---|---|---|\n| +0 | CTRL | bits 0–3 volume · bit 4 envelope (decai) · bit 5 ruído \"curto\" · bits 6–7 ciclo de trabalho |\n| +1 | FREQ_LO | frequência **em Hz**, byte baixo |\n| +2 | FREQ_HI | frequência em Hz, byte alto |\n| +3 | LENGTH | duração em quadros (0 = toca até parar) |\n| +4 | ENV_RATE | quadros por degrau do envelope |\n| +5 | SWEEP | variação da frequência por quadro, em Hz, com sinal (−128..127) |\n| +6 | TRIGGER | escrever qualquer valor inicia a nota |\n| +7 | STATUS | leitura: 1 enquanto o canal toca |\n\nGlobais: `$6060` ENABLE (bits 0–3 habilitam cada canal) e `$6061` MASTER (volume geral 0–15).\n\n**Melhoria didática**: a frequência é escrita diretamente em Hz (lá = 440). No hardware original ela é um *período* calculado a partir do clock.\n\n## Exemplo em Assembly\n\n    LDA #$8C        ; duty 50 %, volume 12\n    STA $6040\n    LDA #<440\n    STA $6041\n    LDA #>440\n    STA $6042\n    LDA #30         ; meio segundo\n    STA $6043\n    LDA #1\n    STA $6046       ; toca\n\nExemplo completo: **15 — Som: tocando uma escala**.\n\n## Em C\n\n    sound_play(CH_PULSE1, NOTE_A4, 12, 30);   /* canal, Hz, volume 0–15, quadros */\n    sound_envelope(CH_NOISE, 1);              /* decai 1 degrau por quadro */\n    sound_play(CH_NOISE, 2000, 15, 15);       /* explosão */\n    sound_sweep(CH_PULSE1, 25);               /* frequência sobe 25 Hz por quadro */\n\n### Música\n\n    int melodia[] = { NOTE_C5, 8, NOTE_E5, 8, NOTE_G5, 16, REST, 8, 0, 0 };\n    music_play(melodia, 1);      /* 1 = repetir */\n\nA música é uma lista de pares {frequência, duração em quadros} terminada por {0, 0}. O sequenciador toca no **Pulse 2** e é atualizado automaticamente por `wait_vblank()`. Exemplo: C **10 — Som e música**.\n\n## Como o som é gerado\n\nA cada quadro a máquina gera 1/60 s de amostras (735 a 44 100 Hz) e as entrega ao navegador, que as agenda em sequência como pequenos blocos de áudio (Web Audio, `AudioBufferSourceNode`). Não há AudioWorklet nem arquivo extra a carregar, por isso o som funciona até em `file://` e no GitHub Pages sem problemas de CORS. Por isso também:\n\n- o som fica sincronizado com o vídeo;\n- em velocidade 25 % o som também desacelera (e fica com lacunas);\n- nos testes automáticos o áudio é verificado contando cruzamentos por zero (a frequência medida bate com a programada).\n\n## Painel Áudio\n\nMostra, para cada canal, se está tocando, a frequência, o ciclo de trabalho, o volume (barra) e a duração restante, além da forma de onda do último quadro.\n"},{"caminho":"docs/14-do-c-ao-assembly.md","titulo":"14. Do C ao Assembly: como o compilador funciona","texto":"# 14. Do C ao Assembly: como o compilador funciona\n\nO compilador Wakatta C foi escrito em JavaScript para este laboratório (`src/compiler`). Ele é pequeno o bastante para ser lido em sala de aula e segue o caminho clássico de um compilador:\n\n    fonte .c\n      → pré-processador   (#include, #define, #ifdef)          lexer.js\n      → análise léxica    (texto → tokens)                     lexer.js\n      → análise sintática (tokens → árvore sintática, AST)     parser.js\n      → análise semântica (tipos, declarações, erros)          sema.js\n      → geração de código (AST → Assembly comentado)           codegen.js\n      → otimização de janela (peephole)                        otimizador.js\n      → assembler         (Assembly → bytes)                   ../tools/assembler.js\n    programa na ROM\n\n## 1. Pré-processador\n\nTrata `#include <wakatta.h>` (a biblioteca vem embutida), `#define NOME valor` e `#ifdef`/`#ifndef`/`#else`/`#endif`. Macros com parâmetros não são suportadas (mensagem clara).\n\n## 2. Análise léxica\n\nTransforma o texto em **tokens**: palavras-chave, nomes, números (decimal, `0x`, octal), caracteres, textos (strings adjacentes são concatenadas, como em C) e operadores. Cada token guarda linha e coluna para as mensagens de erro.\n\n## 3. Análise sintática\n\nUm analisador **descendente recursivo**, uma função por nível de precedência, monta a árvore. Para `x = a + b * 2;`:\n\n    atr(=)\n    ├── id x\n    └── bin(+)\n        ├── id a\n        └── bin(*)\n            ├── id b\n            └── num 2\n\n## 4. Análise semântica\n\nResolve cada nome, calcula o tipo de cada expressão (`char`, `int`, `unsigned`, ponteiros), aplica as promoções de C (`char` vira `int` nas contas), escala a aritmética de ponteiros (`p + 1` soma 2 se `p` é `int*`), dobra constantes (`3 * 4` vira `12`) e detecta erros: variável não declarada, número errado de argumentos, `break` fora de laço, atribuição a `const`…\n\n## 5. Geração de código\n\nCada nó vira Assembly. A regra geral: **o valor de toda expressão termina em A (byte baixo) e X (byte alto)**. Operações binárias empilham o operando esquerdo, calculam o direito e combinam. Exemplo real (abra a aba **C → Assembly**):\n\n    ; x = a + b;   (int globais)\n            LDA _a\n            LDX _a+1\n            PHX\n            PHA              ; guarda a\n            LDA _b\n            LDX _b+1         ; calcula b\n            STA __t0\n            STX __t1\n            PLA\n            CLC\n            ADC __t0         ; byte baixo\n            TAY\n            PLA\n            ADC __t1         ; byte alto com vai-um\n            TAX\n            TYA\n            STA _x\n            STX _x+1\n\nO gerador tem **caminhos rápidos** para os casos mais comuns: comparações de 8 bits viram um único `CMP`; somar uma constante não usa a pilha; acessos a registradores de E/S viram `STA $60xx`; vetores globais pequenos de `char` usam o modo `abs,Y`; multiplicações por constantes com poucos bits 1 (como `x * 10`) viram deslocamentos e somas.\n\nOperações sem instrução na CPU (multiplicação geral, divisão, resto, deslocamentos variáveis) chamam **rotinas de apoio** do runtime (`__mul16`, `__divs16`…), incluídas só se usadas.\n\n### Funções\n\n    int soma(int a, int b) { return a + b; }\n\nvira uma sub-rotina `_soma`. Os parâmetros são lidos da pilha com o modo `n,S` (capítulo 8). Funções que o programa nunca chama a partir de `main` são **removidas** — inclusive as da biblioteca.\n\n### Campos de struct\n\nUm campo é \"endereço da struct + deslocamento\". O gerador escolhe a forma mais barata:\n\n    g.y = 3;          ; struct global: endereço conhecido na compilação\n            LDA #$03\n            STA _g+2\n\n    p->x += 2;        ; por ponteiro: endereço em __ptr, deslocamento em Y\n            LDA _p\n            LDX _p+1\n            ...\n            LDY #1\n            LDA (__ptr),Y   ; byte alto do campo\n            TAX\n            DEY\n            LDA (__ptr),Y   ; byte baixo\n\nNuma struct local o campo é lido direto da pilha com `n,S` (deslocamento da variável + deslocamento do campo). A cópia `a = b` chama `__copiar`, a mesma rotina que o crt0 usa para copiar os dados iniciais.\n\n### switch\n\n    switch (x) { case 1: …; break; case 2: …; }\n\n            LDA _x          ; valor calculado uma única vez\n            LDX _x+1\n            CMP #$01\n            BNE L3\n            CPX #$00\n            BNE L3\n            JMP Lcase2      ; x == 1\n    L3:     CMP #$02\n            BNE L5\n            CPX #$00\n            BNE L5\n            JMP Lcase4      ; x == 2\n    L5:     JMP L1          ; nenhum case (ou o default)\n    Lcase2: …\n            JMP L1          ; break\n    Lcase4: …\n    L1:\n\nÉ uma \"cadeia de comparações\": simples de ler, com custo proporcional ao número de casos. Compiladores maiores trocam cadeias longas por **tabelas de saltos** — um bom exercício (capítulo 21, exercício 28).\n\n### Desvios longos\n\n`BNE` só alcança 127 bytes. Para `if` e laços grandes, o gerador usa o padrão \"desvio invertido + JMP\":\n\n            BEQ @pula       ; condição invertida, alcance curto\n            JMP Lfim        ; salto longo\n    @pula:\n\n### Mapa de linhas\n\nO gerador emite `.LINE n` antes do código de cada linha de C. O assembler registra quais endereços pertencem a qual linha — é isso que permite **Passo C**, breakpoints em C e o destaque da linha atual.\n\n## 6. Otimização de janela\n\nQuatro regras simples sobre instruções vizinhas, fáceis de verificar à mão:\n\n| Regra | Antes | Depois |\n|---|---|---|\n| R1 | `JMP L` seguido de `L:` | remove o JMP |\n| R2 | `STA m` seguido de `LDA m` | remove o LDA (nunca em registradores de E/S) |\n| R3 | `TAY` seguido de `TYA` | remove o TYA |\n| R4 | `LDX #0` seguido de `LDX #0` | remove o segundo |\n\n## 7. O código de partida (crt0)\n\nAntes de `main`, o runtime:\n\n1. desliga as IRQs e inicializa a pilha (SP = $FF);\n2. copia os valores iniciais das variáveis globais da ROM para a RAM;\n3. zera as globais sem inicializador;\n4. chama `_main`; quando `main` retorna, executa `HLT`.\n\n## Experimente\n\n1. Compile `int x; int main() { x = 5; return x; }` e leia o Assembly.\n2. Troque `x = 5` por `x = x * 10` e compare com `x = x * 7` e `x = x * 255` (o último usa `__mul16`).\n3. Troque `int x` por `char x` e veja o código encolher.\n"},{"caminho":"docs/15-wakatta-c.md","titulo":"15. A linguagem Wakatta C","texto":"# 15. A linguagem Wakatta C\n\nWakatta C é um **subconjunto de C** pensado para uma CPU de 8 bits. Programas válidos em Wakatta C são, em geral, C válido — o contrário nem sempre.\n\n## Tipos\n\n| Tipo | Tamanho | Faixa |\n|---|---|---|\n| `char` / `unsigned char` | 8 bits | 0 a 255 (**sem sinal**) |\n| `int` | 16 bits | −32 768 a 32 767 |\n| `unsigned int` / `unsigned` | 16 bits | 0 a 65 535 |\n| `T*` (ponteiro) | 16 bits | endereço |\n| `struct Nome` | soma dos campos | até 256 bytes, **sem bytes de alinhamento** |\n| `enum Nome` | 16 bits | é um `int` com constantes nomeadas |\n| `void` | — | retorno de funções |\n\nModificadores aceitos: `const` (vai para a ROM), `static`, `volatile`.\n\n## Matriz de compatibilidade\n\nCada linha \"Sim\" tem um teste automático que compila, executa e confere o resultado (`tests/compilador.test.js`).\n\n| Recurso | Suporte | Observação |\n|---|---|---|\n| variáveis globais e locais, inicializadores | Sim | |\n| várias declarações numa linha (`int a, b;`) | Sim | |\n| declaração no `for` (`for (int i = 0; …)`) | Sim | |\n| aritmética `+ - * / %` com e sem sinal | Sim | `*`, `/`, `%` gerais usam rotinas de apoio |\n| bit a bit `& \\| ^ ~ << >>` | Sim | `>>` aritmético em `int`, lógico em `unsigned` |\n| relacionais e lógicos com curto-circuito | Sim | |\n| atribuições compostas (`+=`, `<<=` …), `++`/`--` | Sim | |\n| operador `?:`, `sizeof`, conversões `(tipo)` | Sim | |\n| `if`/`else`, `while`, `do … while`, `for`, `break`, `continue`, `return` | Sim | |\n| `switch` / `case` / `default`, com *fall-through* | Sim | cadeia de comparações; `case` precisa de constante |\n| funções, protótipos, recursão | Sim | profundidade limitada pela pilha de 256 bytes |\n| vetores globais, locais, `const`, 2D (inclusive `{ {…}, {…} }`) | Sim | vetores locais são estáticos (não reentrantes) |\n| vetores locais **com inicializador** | Não | declare-os globais ou `static` |\n| ponteiros, `&`, `*`, aritmética de ponteiros, ponteiro para ponteiro | Sim | |\n| vetor de ponteiros (`char* t[] = {\"a\", \"b\"}`) | Sim | |\n| textos e caracteres, escapes `\\n \\t \\\\ \\' \\\" \\0` | Sim | `\\x41` não é suportado |\n| acesso direto a endereços (`*(char*)0x6094 = 'A'`) | Sim | é como `wakatta.h` define os registradores |\n| `asm(\"...\")` embutido | Sim | Assembly da Wakatta8bits, várias linhas com `\\n` |\n| `#include <wakatta.h>`, `#define` sem parâmetros, `#ifdef`/`#ifndef`/`#else`/`#endif` | Sim | |\n| `static` local | Sim | |\n| `struct`: campos, `.` e `->`, aninhadas, vetores de struct, ponteiro para a própria struct | Sim | globais, locais (na pilha) e `static` |\n| cópia de struct inteira (`a = b;`) e inicializador `{ … }` em struct global ou `static` | Sim | cópia usa a rotina `__copiar` do runtime |\n| struct como **parâmetro ou retorno por valor** | Não | passe um ponteiro: `void mover(struct Ator *a)` |\n| struct local com inicializador | Não | use `static` ou atribua campo a campo |\n| `enum` (valores automáticos e explícitos) | Sim | as constantes valem `int` |\n| `typedef` | Sim | vale do ponto da declaração até o fim do arquivo |\n| `union` | Não | use `struct` |\n| `float`, `double`, `long`, `signed char` | Não | não há hardware de ponto flutuante |\n| `goto`, ponteiros para função | Não | |\n| operador vírgula, macros com parâmetros, `#if` | Não | |\n\nRecursos não suportados são **recusados com uma mensagem explicativa**, nunca compilados de forma errada. Exemplos:\n\n    programa.c:1:1: union não é suportado nesta versão; use struct.\n    programa.c:4:12: Parâmetro \"a\" do tipo struct por valor não é suportado; passe um ponteiro (struct Ator *a).\n\n## Mensagens de erro\n\nFormato `arquivo:linha:coluna: mensagem`. Clique na mensagem para ir à linha.\n\n| Mensagem | Exemplo |\n|---|---|\n| `\"x\" não foi declarado` | uso de variável inexistente |\n| `Esperado \";\"` | ponto e vírgula esquecido |\n| `Expressão esperada` | `a = ;` |\n| `f espera 1 argumento…` | número errado de argumentos |\n| `break fora de um laço ou switch` | |\n| `A struct P não tem o campo \"z\" (campos: x, y)` | campo escrito errado |\n| `\".\" exige uma struct, mas o operando é um ponteiro; use \"->\"` | `p.x` com `p` ponteiro |\n| `… exige a struct P completa, mas ela só foi declarada` | `struct P;` sem a definição antes do uso |\n| `case 1 repetido` / `case fora de um switch` | |\n| `… const …` | atribuição a uma constante |\n| `Função \"foo\" não declarada` | |\n| `… void e não pode retornar valor` | |\n| `O programa precisa de uma função main` | |\n\n## Particularidades importantes\n\n- **`char` é sem sinal.** `char c = -1;` guarda 255. Use `int` para valores negativos.\n- **`int` tem 16 bits.** 32 767 + 1 dá −32 768 (exemplo C 02).\n- As contas com `char` são feitas em `int` (promoção), como em C. Guardar o resultado num `char` corta os 8 bits altos.\n- **Prefira `char`** em contadores e índices pequenos: o código fica menor e mais rápido.\n- Variáveis **globais** são mais rápidas que locais (endereço fixo × acesso pela pilha).\n- A pilha tem 256 bytes: evite recursão profunda e muitas variáveis locais grandes.\n\n## struct, typedef e enum\n\nUma `struct` agrupa variáveis relacionadas — é o jeito natural de descrever um personagem de jogo:\n\n    struct Ponto { int x; int y; };\n\n    typedef struct Ator {\n        char vivo;               /* deslocamento 0 */\n        struct Ponto pos;        /* deslocamento 1 (x) e 3 (y) */\n        char vida;               /* deslocamento 5 */\n        struct Ator *alvo;       /* deslocamento 6: ponteiro para a mesma struct */\n    } Ator;                      /* sizeof(Ator) = 8 */\n\n    Ator inimigos[4];            /* vetor de structs: 32 bytes na RAM */\n\n    void ferir(Ator *a, char dano) {   /* passe ponteiros, não a struct */\n        a->vida -= dano;               /* p->campo  ≡  (*p).campo */\n        if (a->vida == 0) a->vivo = 0;\n    }\n\n    ferir(&inimigos[2], 1);\n    inimigos[0].pos.x = 120;\n\n- **Leiaute:** os campos ficam na ordem em que foram escritos, um logo depois do outro, **sem bytes de preenchimento** (a CPU de 8 bits não exige alinhamento). Por isso `sizeof` é exatamente a soma dos campos — confira na aba **C → Assembly** e no painel de memória.\n- **Custo:** `g.x` numa struct global vira um endereço fixo (`LDA _g+1`), tão rápido quanto uma variável comum. `p->x` usa o modo `(__ptr),Y` com o deslocamento do campo em `Y`. Em vetores de struct com índice variável, o índice é multiplicado pelo tamanho da struct — tamanhos 1, 2, 4 e 8 são os mais baratos.\n- **Cópia:** `a = b;` copia todos os bytes (as duas do mesmo tipo). Comparar structs com `==` não existe em C; compare os campos.\n- **typedef** dá outro nome a um tipo: `typedef char Byte;`, `typedef Ator *PAtor;`.\n- **enum** cria constantes inteiras: `enum Estado { PARADO, ANDANDO, PULANDO = 10, CAINDO };` (0, 1, 10, 11). Ao contrário de `#define`, as constantes aparecem nas mensagens de erro e respeitam blocos.\n\n## switch\n\n    switch (estado) {\n        case PARADO:  if (botao) estado = ANDANDO; break;\n        case ANDANDO:\n        case CAINDO:  mover(); break;       /* dois case para o mesmo código */\n        default:      estado = PARADO;\n    }\n\n- O valor é calculado **uma vez**; depois o gerador emite uma comparação por `case` (`CMP`/`CPX`) e salta para o rótulo certo. Com `char`, cada comparação é um único `CMP`.\n- Sem `break`, a execução **continua no próximo `case`** (*fall-through*), como em C.\n- Dentro de um `switch`, `break` sai do `switch`; `continue` vai para o laço que o contém.\n\n## Estrutura de um programa\n\n    #include <wakatta.h>\n\n    int pontos;                       /* global: RAM a partir de $0300 */\n    const char NOME[] = \"KENTA\";      /* const: fica na ROM */\n\n    int dobro(int x) { return x * 2; }\n\n    int main() {\n        pontos = dobro(21);\n        print_int(pontos);\n        return 0;                     /* volta ao crt0, que executa HLT */\n    }\n\nJogos normalmente nunca retornam de `main`: ficam num `while (1)` com `wait_vblank()` (capítulo 17).\n"},{"caminho":"docs/16-biblioteca-wakatta-h.md","titulo":"16. A biblioteca `wakatta.h`","texto":"# 16. A biblioteca `wakatta.h`\n\nA biblioteca é escrita em Wakatta C (`lib/wakatta.c`), com alguns trechos curtos em `asm` onde a velocidade importa. Ela é compilada junto com o seu programa e **só as funções que você usa entram no executável**. Leia o código-fonte: é parte do material de estudo.\n\n## Constantes\n\n| Grupo | Nomes |\n|---|---|\n| Cores | `BLACK DARK_GRAY GRAY LIGHT_GRAY WHITE DARK_RED RED ORANGE BROWN AMBER YELLOW LIME GREEN DARK_GREEN TEAL CYAN SKY BLUE DARK_BLUE INDIGO VIOLET MAGENTA PINK` (ou qualquer índice 0x00–0xFF) |\n| Modos de vídeo | `MODE_BITMAP 1`, `MODE_TILES 2`, `MODE_SPRITES 4`, `MODE_ALL 7` |\n| Subpaletas | `PAL0` a `PAL3` |\n| Atributos de sprite | `BEHIND` (atrás do fundo), `FLIP_H`, `FLIP_V` |\n| Botões | `BTN_RIGHT BTN_LEFT BTN_DOWN BTN_UP BTN_START BTN_SELECT BTN_B BTN_A` |\n| Canais | `CH_PULSE1 CH_PULSE2 CH_TRIANGLE CH_NOISE` |\n| Notas (Hz) | `NOTE_C3` … `NOTE_C6`, sustenidos `NOTE_CS4`…, `REST` (0) |\n| Lógicos | `TRUE`, `FALSE`, `NULL` |\n| Registradores | `PPU_CTRL`, `PPU_MASK`, `PAD1`, `RNG`, `CONSOLE_CHAR`… (todos os do capítulo 5, como variáveis `volatile`) |\n\n## Camada bitmap\n\n| Função | Descrição |\n|---|---|\n| `screen_clear(cor)` | preenche a camada bitmap e define a cor de fundo |\n| `draw_pixel(x, y, cor)` | um pixel (ignora coordenadas fora da tela) |\n| `draw_rect(x, y, l, a, cor)` | retângulo preenchido (recortado nas bordas) |\n| `video_mode(mascara)` | liga/desliga camadas (`MODE_TILES \\| MODE_SPRITES`…) |\n\n## Tiles, texto e VRAM\n\n| Função | Descrição |\n|---|---|\n| `palette_set(i, cor)` | entrada i (0–31) da paleta RAM: 0 = fundo; 1–3, 5–7, 9–11, 13–15 = subpaletas de fundo; 17–19 … 29–31 = de sprite |\n| `tile_from_text(n, texto)` | define o tile de fundo n com 64 caracteres '0'–'3' |\n| `tile_define(n, dados)` | define o tile n a partir de 16 bytes (planos 0 e 1) |\n| `draw_tile(col, lin, tile, pal)` | coloca um tile no tilemap (64 × 60) — escrita em Assembly, ~160 ciclos |\n| `draw_text(col, lin, texto, pal)` | escreve texto com a ROM de caracteres |\n| `draw_number(col, lin, valor, digitos, pal)` | número sem sinal com zeros à esquerda |\n| `tilemap_fill(tile, pal)` | preenche todo o tilemap |\n| `vram_write(end, v)`, `vram_read(end)` | acesso direto à VRAM |\n\n## Sprites\n\n| Função | Descrição |\n|---|---|\n| `sprite_from_text(n, texto)` / `sprite_define(n, dados)` | define o tile de sprite n |\n| `sprite_set(s, x, y, tile, atrib)` | posiciona o sprite s (0–63) na cópia da OAM; fora da tela = escondido. Em Assembly, ~165 ciclos |\n| `draw_sprite(...)` | o mesmo que `sprite_set` |\n| `sprite_hide(s)`, `sprites_clear()` | esconde um / todos |\n| `sprite_update()` | envia a OAM por DMA agora (normalmente `wait_vblank` já faz isso) |\n| `sprites_8x16(liga)` | modo de sprites 8 × 16 |\n\n## Câmera\n\n| Função | Descrição |\n|---|---|\n| `scroll_set(x, y)` / `camera_set(x, y)` | rolagem do fundo (0–511, 0–479) |\n| `split_set(linha)` | linhas acima de `linha` não rolam (placar fixo) |\n\n## Tempo\n\n| Função | Descrição |\n|---|---|\n| `wait_vblank()` | dorme até o VBlank (`WAI`), envia a OAM por DMA e atualiza a música |\n| `delay_frames(n)` | espera n quadros |\n| `timer()` | quadros desde o reset (16 bits) |\n\n## Entrada\n\n| Função | Descrição |\n|---|---|\n| `key_down(b)` | botão pressionado agora |\n| `key_pressed(b)` / `gamepad_pressed(b)` | acabou de ser apertado neste quadro |\n| `key_released(b)` | acabou de ser solto |\n| `pad2_down(b)` | controle 2 |\n| `key_char()` | próximo caractere digitado (0 se nenhum) |\n\n## Som\n\n| Função | Descrição |\n|---|---|\n| `sound_play(canal, hz, volume, quadros)` | toca uma nota (quadros = 0: sem fim) |\n| `sound_stop(canal)` | silencia |\n| `sound_set_frequency`, `sound_set_volume`, `sound_set_duty` | ajustes ao vivo |\n| `sound_envelope(canal, ritmo)` | volume decai 1 a cada `ritmo` quadros (0 desliga) |\n| `sound_sweep(canal, hz_por_quadro)` | frequência sobe/desce sozinha |\n| `music_play(vetor, repetir)` / `music_stop()` | sequenciador no Pulse 2: pares {Hz, quadros} terminados por {0, 0} |\n\n## Jogo\n\n| Função | Descrição |\n|---|---|\n| `random()` | 0 a 32 767 |\n| `random_range(n)` | 0 a n−1 |\n| `collision_check(ax, ay, al, aa, bx, by, bl, ba)` | 1 se os retângulos se sobrepõem |\n| `animation_play(primeiro, quantos, atraso)` | tile da animação para o quadro atual |\n\n## Console de depuração\n\n`print(texto)`, `println(texto)`, `print_char(c)`, `print_int(n)` — escrevem no painel Console da IDE (não aparecem na tela do jogo).\n\n## Custo aproximado (ciclos por chamada)\n\n| Chamada | Ciclos |\n|---|---|\n| laço `for` vazio (por volta) | ~40 |\n| `key_down` | ~110 |\n| `draw_tile` | ~160 |\n| `sprite_set` | ~165 |\n| `a = a + i * 3` (int) | ~170 |\n| `collision_check` | ~420 |\n\nMedidos com o próprio emulador. O orçamento de um quadro é 29 868 ciclos.\n"},{"caminho":"docs/17-laco-de-jogo.md","titulo":"17. O laço de jogo","texto":"# 17. O laço de jogo\n\nTodo jogo da Wakatta8bits tem a mesma estrutura:\n\n    int main() {\n        graficos();                  /* paletas, tiles, sprites: uma vez */\n        while (1) {\n            tela_titulo();           /* espera START */\n            jogar();                 /* até perder */\n            tela_fim();\n        }\n    }\n\n    char jogar(void) {\n        while (1) {\n            ler_controles();\n            atualizar();             /* física, colisões, inimigos, pontos */\n            desenhar();              /* sprite_set, draw_tile, draw_number */\n            wait_vblank();           /* dorme até o próximo quadro */\n        }\n    }\n\n## Por que `wait_vblank()`\n\n1. **Ritmo constante**: o jogo anda 60 vezes por segundo, independente do computador.\n2. **Sem gastar a CPU à toa**: `WAI` dorme até o VBlank.\n3. **Atualização segura**: os sprites são copiados por DMA durante o intervalo vertical, quando a PPU não está desenhando.\n4. **Música**: o sequenciador avança um passo a cada quadro.\n\n## O orçamento de 29 868 ciclos\n\nTudo entre dois `wait_vblank()` precisa caber em um quadro. Se passar, o jogo perde o VBlank e roda a 30 quadros/s (metade da velocidade). Os testes automáticos medem a carga de cada jogo:\n\n| Jogo | Carga típica por quadro |\n|---|---|\n| Pong | ~2 400 ciclos (8 %) |\n| Breakout | ~1 700 ciclos |\n| Invasores | ~4 500 ciclos |\n| Shooter vertical | ~10 400 ciclos (35 %) |\n| Plataforma | ~11 700 ciclos (39 %) |\n| WAKATTA BROS | até ~25 000 ciclos nos quadros mais pesados |\n\nSó telas de carregamento (montar uma fase, gerar um labirinto) passam do orçamento — e isso é aceitável porque o jogador não está jogando naquele instante.\n\n## Técnicas para caber no quadro\n\n- **Desenhe só o que mudou.** O tilemap \"lembra\" o cenário; redesenhe só o placar quando os pontos mudam.\n- **Use `char`** em contadores, índices e coordenadas pequenas.\n- **Divida o trabalho grande** entre quadros: WAKATTA BROS desenha cada coluna nova da fase em duas metades.\n- **Use o hardware**: mover 40 naves dos Invasores pelo scroll custa duas escritas; mover 40 sprites custaria ~7 000 ciclos.\n- **Use tabelas** em vez de contas: o Shooter usa uma tabela de seno de 32 posições.\n- **Evite `*`, `/` e `%` gerais** no laço; prefira potências de 2 (`x >> 3`, `x & 7`) ou constantes pequenas.\n- **Teste com o painel CPU**: pause e veja o número de ciclos; ou use o botão Quadro.\n\n## Física com subpixels\n\nA CPU não tem números fracionários. Para movimentos suaves, guarde a posição multiplicada por 16:\n\n    int y16;  int vy;           /* posição × 16 e velocidade em 1/16 de pixel */\n    vy = vy + 3;                /* gravidade: 3/16 px por quadro² */\n    y16 = y16 + vy;\n    y = y16 >> 4;               /* pixel real */\n\nÉ o que fazem Plataforma, Nave e WAKATTA BROS.\n\n## Estados do jogo\n\nTelas de título, pausa e fim de jogo são laços menores que esperam um botão:\n\n    draw_text(13, 14, \"PAUSA\", PAL0);\n    wait_vblank();\n    while (!key_pressed(BTN_START)) wait_vblank();\n\nNote o `wait_vblank()` antes do laço: sem ele, o mesmo aperto de START que pausou o jogo seria lido de novo e despausaria na hora.\n"},{"caminho":"docs/18-jogos-explicados.md","titulo":"18. Os jogos explicados","texto":"# 18. Os jogos explicados\n\nOs nove jogos estão no modo **Jogos** da IDE (pasta `games/`). Todos são programas Wakatta C comuns, executados pela máquina virtual — a interface não contém nenhuma lógica de jogo. Arte, sons, músicas, fases e personagens são originais.\n\nControles comuns: setas movem, **A** = X/Espaço, **B** = Z, **START** = Enter (começa e pausa).\n\n## 1. Pong\n\n**Conceitos**: sprites, colisão por retângulos, placar com tiles, inteligência simples.\n\n- Raquetes são 3 sprites empilhados; a bola é um sprite.\n- O ângulo de rebatida depende de **onde** a bola bate na raquete: `vy = (by - p1 - 8) / 4`.\n- A raquete da CPU só persegue a bola quando ela vem em sua direção, com velocidade menor que a do jogador — por isso é possível vencer.\n- Se o controle 2 for usado, ele assume a raquete direita (dois jogadores).\n\n## 2. Snake\n\n**Conceitos**: fila circular, tilemap como memória, leitura da VRAM.\n\n- O corpo é uma **fila circular** em dois vetores (`cx`, `cy`): a cabeça entra numa ponta, a cauda sai da outra. Cada passo custa O(1), qualquer que seja o tamanho da cobra.\n- Para saber se bateu, o jogo **lê o tile da VRAM** na posição da cabeça (`vram_read`): a própria tela é o mapa de colisão.\n- A direção `255` funciona como −1 porque `char` tem 8 bits (255 + 1 = 0).\n\n## 3. Breakout\n\n**Conceitos**: conversão pixel → tile, subpaletas.\n\n- Cada tijolo são 2 tiles (metade esquerda e direita). Para saber se a bola bateu, converte-se o pixel em coluna/linha (`x >> 3`, `y >> 3`) e lê-se o tilemap.\n- O movimento é feito **um eixo de cada vez**: assim o jogo sabe se deve inverter `vx` ou `vy`.\n- Cada linha de tijolos usa uma subpaleta: a cor muda sem desenhar outro tile.\n\n## 4. Invasores\n\n**Conceitos**: scroll de hardware, `split_set`, conversão tela → mapa.\n\n- As 40 naves estão no **tilemap**. Mover a formação é só mudar `SCROLL_X`: duas escritas em vez de 40 sprites.\n- O placar fica parado com `split_set(8)`.\n- Para descobrir qual nave o tiro atingiu: `x_mapa = x_tela - deslocamento`, depois coluna/linha.\n- Descer a formação exige redesenhar as naves uma linha abaixo (um quadro mais pesado, de vez em quando).\n- O chão é um padrão repetido: rolar junto com a formação não aparece.\n\n## 5. Labirinto\n\n**Conceitos**: pilha, geração procedural, busca em profundidade.\n\n- Cada fase gera um labirinto novo com **backtracking**: anda para um vizinho não visitado e **empilha**; sem saída, **desempilha**. É a pilha do capítulo 8 feita à mão, num vetor.\n- O jogador anda de tile em tile, com movimento suave de 2 pixels por quadro.\n\n## 6. Shooter vertical\n\n**Conceitos**: scroll vertical contínuo, pool de objetos, tabela de seno.\n\n- O céu estrelado rola sem parar; o tilemap de 480 linhas dá a volta.\n- Tiros e inimigos são **pools** (vetores de tamanho fixo); um tiro com `ty < 0` está livre.\n- Os inimigos fazem zigue-zague consultando uma **tabela** pré-calculada.\n- Cápsulas dão tiro duplo; o jogador pisca enquanto está invencível.\n\n## 7. Nave na caverna\n\n**Conceitos**: tilemap como buffer circular, física em subpixels.\n\n- A caverna é infinita: a cada 8 pixels de câmera, uma coluna nova é gerada na coluna do tilemap que acabou de sair da tela (`(coluna + 1) & 63`).\n- Teto e chão fazem um **passeio aleatório**, e a caverna aperta com a distância.\n- Gravidade e empuxo alteram a velocidade; a posição é `y16 >> 4`.\n\n## 8. Plataforma\n\n**Conceitos**: gravidade, pulo variável, colisão com o mapa, IA simples.\n\n- A fase é um texto (`'#'` bloco, `'='` plataforma, `'o'` moeda…) copiado para a RAM.\n- Colisão pelos **cantos da caixa** do personagem; ao cair sobre um bloco, a posição é alinhada ao topo do tile.\n- Soltar o botão A cedo corta a velocidade de subida: **pulo de altura variável**.\n- Besouros viram quando há parede à frente **ou quando o chão acaba**.\n- Pular sobre um besouro o derrota; encostar de lado tira uma vida.\n\n## 9. WAKATTA BROS\n\nO jogo mais completo, com rolagem lateral: veja o capítulo [19](19-wakatta-bros.md).\n\n## Como estudar um jogo\n\n1. Jogue.\n2. Leia o comentário do topo do arquivo (conceitos usados).\n3. Pause durante o jogo e observe as abas **PPU** (tilemap e OAM) e **Memória** ($0300: variáveis globais).\n4. Mude uma constante (velocidade, gravidade) e recompile.\n5. Faça um exercício do capítulo 21.\n"},{"caminho":"docs/19-wakatta-bros.md","titulo":"19. WAKATTA BROS por dentro","texto":"# 19. WAKATTA BROS por dentro\n\nWAKATTA BROS é um jogo de plataforma com rolagem lateral, **original**, inspirado no gênero que os consoles de 8 bits popularizaram. O herói é **Kenta** (faixa vermelha na cabeça, macacão azul); os inimigos são os **Kuromarus**; os blocos com a letra **W** guardam moedas. Arte, fase e música foram criadas para este projeto.\n\nArquivo: `games/09-wakatta-bros.c`, **gerado** por `python3 tools/wakatta-bros/montar.py --gravar` a partir de `tools/wakatta-bros/modelo.c` (lógica), `tools/wakatta-bros/arte.py` (pixel art em texto) e `tools/fase_wakatta_bros.py` (fase). Para alterar o jogo, edite esses fontes e monte de novo.\n\n## Controles\n\n← → andam · **B** (Z) segurado corre · **A** (X/Espaço) pula — segure para pular mais alto · **START** pausa.\n\n## A fase como texto\n\nA fase 1-1 tem **128 colunas × 14 linhas de metatiles**, guardadas como texto na ROM:\n\n| Letra | Significado |\n|---|---|\n| `.` | vazio |\n| `#` | chão (com grama quando não há chão acima) |\n| `B` | tijolo (quebra ao ser atingido por baixo) |\n| `W` | bloco W (dá uma moeda; vira bloco usado) |\n| `K` | bloco duro |\n| `c` | moeda |\n| `G` | Kuromaru (ponto de surgimento) |\n| `\\|` `T` | mastro e topo do mastro (fim da fase) |\n| `~` `w` | nuvem e arbusto (decoração) |\n\nNo início da fase o texto é copiado para a RAM (`mapa[]`), porque blocos e moedas mudam durante o jogo.\n\n## Metatiles 16 × 16\n\nCada letra vira **4 tiles de 8 × 8**. A função `meta(coluna, linha)` escolhe os tiles e a subpaleta. Trabalhar com metatiles faz o mapa ter um quarto do tamanho e simplifica a colisão: `x >> 4` dá a coluna.\n\n## Rolagem com buffer circular\n\nA fase tem 2 048 pixels, mas o tilemap só 512. A solução:\n\n1. No início, desenham-se as 17 primeiras colunas (uma tela + 1).\n2. A câmera segue Kenta (`cam = px - 112`) e vira `SCROLL_X = cam & 511`.\n3. Quando uma coluna nova vai entrar na tela, ela é desenhada na coluna do tilemap `(2 × coluna) & 63` — que é justamente uma das que já saíram pela esquerda.\n4. Cada coluna (14 metatiles = 56 tiles) é desenhada **em duas metades**, em quadros seguidos, para não estourar o orçamento.\n\nO placar fica fixo com `split_set(16)`. Como o tilemap rola, textos como \"PAUSA\" e \"FASE COMPLETA!\" são escritos na coluna `(cam >> 3) + c` — senão apareceriam fora da tela (função `texto`).\n\n## Física\n\n- Posição horizontal em **meios pixels** (`px2`), com aceleração e atrito: Kenta não para instantaneamente.\n- Posição vertical em **dezesseis avos de pixel** (`py16`), com gravidade 3 e pulo −72 (−80 correndo).\n- Soltar A durante a subida limita a velocidade a −24: pulo curto.\n- Colisão: dois pontos na frente (horizontal), dois nos pés (chão) e dois na cabeça (teto).\n- Ao bater a cabeça num bloco W ou tijolo, `cabecada()` altera o mapa e redesenha só aquele metatile.\n\n## Inimigos\n\n- Até 4 Kuromarus ativos. Eles **surgem quando a coluna deles é desenhada**, ou seja, um pouco antes de entrarem na tela.\n- Andam meio pixel por quadro, viram ao encontrar parede e caem de plataformas.\n- Pular sobre um deles o achata (sprite achatado por 30 quadros) e dá um impulso para cima; encostar de lado tira uma vida.\n\n## Sprites 16 × 16\n\nKenta e os Kuromarus são 4 sprites cada (`sprite16`). Para olhar para a esquerda, o atributo `FLIP_H` espelha cada sprite **e** as metades esquerda/direita trocam de lugar.\n\n## Som e música\n\n- A música da fase é uma melodia original em Dó maior, tocada pelo sequenciador da biblioteca no Pulse 2.\n- Pulo: Pulse 1 com *sweep* subindo. Moeda: nota aguda curta. Kuromaru achatado: ruído. Morte: notas graves no Triangle.\n\n## Fim da fase\n\nEncostar no mastro (em qualquer altura) encerra a fase: Kenta desce o mastro, quanto mais alto agarrou mais pontos ganha, o tempo restante vira pontos e aparece \"FASE COMPLETA!\".\n\n## Verificação automática\n\n`node tools/verificar-wakatta-bros.mjs` joga a fase sozinho: a cada 8 quadros ele **salva o estado inteiro da máquina**, simula várias estratégias (correr, pular em momentos diferentes) por 70 quadros, restaura o estado e segue a melhor. Ele só aperta botões e lê a RAM, como um jogador. Resultado atual: fase completada sem perder vidas (leva de 1 a 4 minutos).\n\n## Ideias para estender\n\n- Uma segunda fase (desenhe outro mapa no gerador).\n- Um item que deixa Kenta maior (sprites 16 × 32).\n- Tijolos que só quebram com Kenta grande.\n- Um placar de recorde.\n"},{"caminho":"docs/20-depuracao.md","titulo":"20. Depuração","texto":"# 20. Depuração\n\n## Ferramentas da IDE\n\n| Ferramenta | Onde | Para quê |\n|---|---|---|\n| **Passo** (F10) | barra | uma instrução por vez |\n| **Passo a passo** (F8) | barra | instruções em sequência, sozinho, no ritmo escolhido (1 a 60 por segundo) |\n| **Passo C** (F11) | barra | uma linha de C por vez (entra nas funções do seu programa) |\n| **Quadro** | barra | avança 1/60 s |\n| **Breakpoints** | clique no número da linha | para a execução ao chegar na linha |\n| **Velocidade** | cabeçalho da tela | câmera lenta (10 %, 25 %…) |\n| aba **CPU** | inspeção | registradores e flags (os que o último passo mudou ficam destacados), resumo \"Mudou neste passo\", ciclos, próximas instruções, pilha, últimas 10 instruções executadas |\n| aba **Memória** | inspeção | hexadecimal (16, 32 ou 64 linhas) com os bytes escritos pelo último passo em laranja forte e \"seguir escritas\" |\n| aba **PPU** | inspeção | tabelas de tiles, tilemap inteiro com a área visível, OAM |\n| aba **Paleta e tiles** | inspeção | paleta RAM, editor de tiles |\n| aba **Áudio** | inspeção | estado dos 4 canais e forma de onda |\n| aba **Barramento** | inspeção | cada acesso de leitura/escrita da última instrução |\n| **Console** | painel | `print`, `print_int`, `CONSOLE_CHAR` |\n| **Mensagens** | painel | erros de compilação e avisos de execução |\n\n## Avisos e paradas\n\n| Mensagem | O que investigar |\n|---|---|\n| `Escrita em ROM ignorada: $xxxx` | ponteiro apontando para a ROM, ou tentativa de alterar um `const` |\n| `Escrita em região reservada ignorada: $xxxx` | endereço entre $6100 e $7FFF: ponteiro corrompido |\n| `Estouro de pilha: SP chegou a $00…` | recursão sem fim, ou PHA/JSR sem PLA/RTS |\n| `Pilha vazia: desempilhamento com SP=$FF` | RTS/PLA a mais (comum em Assembly) |\n| `Opcode inválido $xx em $yyyy` | o PC foi parar em dados: JMP errado, pilha corrompida |\n| `BRK em $xxxx` | ponto de parada no código (ou salto para memória zerada, pois $00 = BRK) |\n\n## Estratégias\n\n1. **Reproduza** o problema: a máquina é determinística, então o mesmo programa com as mesmas teclas sempre faz a mesma coisa.\n2. **Imprima**: `print_int(x)` no Console não altera a tela do jogo.\n3. **Pare perto**: um breakpoint na linha suspeita e depois Passo C.\n4. **Olhe a memória**: as globais do C ficam a partir de $0300, na ordem de declaração.\n5. **Compare com o Assembly**: na aba C → Assembly clique em \"linha N do C\" para ver exatamente o que a CPU executa.\n6. **Meça**: o painel CPU mostra os ciclos; execute um Quadro e compare com 29 868.\n\n## Exemplo: por que meu `char` não fica negativo?\n\n    char v;  v = 0;  v = v - 1;   /* esperava -1 */\n    print_int(v);                 /* imprime 255 */\n\nEm Wakatta C, `char` não tem sinal (capítulo 15). Use `int`.\n\n## Exemplo: o jogo ficou lento\n\nPause, clique em Quadro e veja quantos ciclos o quadro consumiu na aba CPU (diferença do contador de ciclos). Se estiver perto de 29 868, aplique as técnicas do capítulo 17.\n"},{"caminho":"docs/21-exercicios.md","titulo":"21. Exercícios","texto":"# 21. Exercícios\n\nOs exercícios estão organizados por capítulo e por dificuldade (★ a ★★★). Todos podem ser resolvidos na IDE, sem nada além do navegador.\n\n## Fundamentos (capítulos 2–4)\n\n1. ★ Converta para hexadecimal e binário: 7, 64, 100, 200, 255.\n2. ★ No exemplo Assembly 01, troque `LDA #$FF` por `LDA #$7F` e explique o que mudou nas flags N, V, Z e C após `ADC #1`.\n3. ★★ Escreva um programa que some `$1234 + $0FCD` (16 bits) e guarde o resultado em $0300/$0301. Confira na aba Memória.\n4. ★★ Usando Passo e a aba Barramento, conte quantos acessos de memória fazem `LDA $10`, `LDA $3010` e `LDA ($20),Y`. Compare com os ciclos da referência (capítulo 5).\n\n## Assembly (capítulos 6–8)\n\n5. ★ Imprima no console os números de 10 a 1 (`PRINT_U8`).\n6. ★★ Escreva uma sub-rotina `maior` que recebe dois bytes em A e X e devolve o maior em A.\n7. ★★ Copie um texto `.ASCIIZ` da ROM para $0400 e depois imprima a cópia de trás para frente.\n8. ★★ Multiplique dois bytes por somas sucessivas e por deslocamento-e-soma (exemplo 08). Compare os ciclos.\n9. ★★★ Escreva uma sub-rotina recursiva em Assembly que calcule o fatorial de 5 usando a pilha.\n\n## Dispositivos (capítulos 9–13)\n\n10. ★ Mude o exemplo 13 para que o sprite ande 2 pixels por quadro com o botão B pressionado.\n11. ★ Mude o exemplo 15 para tocar a escala de trás para frente.\n12. ★★ Usando NMI (exemplo 14), mostre um contador de segundos na tela com tiles.\n13. ★★ Desenhe um tile novo (128) com o editor da aba Paleta e tiles, exporte o código e use-o num programa.\n14. ★★★ Faça um placar fixo com `SPLIT_Y` e um fundo que rola na vertical.\n\n## Wakatta C (capítulos 14–16)\n\n15. ★ Escreva `int maximo(int v[], int n)` e teste com um vetor de 8 números.\n16. ★ Compile `x = x * 10;` e `x = x * 11;` e compare o Assembly gerado. Por que um usa deslocamentos e o outro não?\n17. ★★ Implemente a ordenação por seleção num vetor de 16 `char` e imprima antes/depois.\n18. ★★ Troque todas as variáveis `int` de um programa por `char` quando possível e compare o tamanho da ROM informado pela IDE.\n19. ★★★ Escreva uma pilha (push/pop) com um vetor global e use-a para verificar se os parênteses de um texto estão balanceados.\n\n## Jogos (capítulos 17–19)\n\n20. ★ Pong: deixe a CPU mais difícil (velocidade maior da raquete).\n21. ★ Snake: faça a comida valer 2 pontos e crescer a cobra em 2 segmentos.\n22. ★★ Breakout: adicione uma terceira vida e mostre-a no placar.\n23. ★★ Invasores: faça as naves da última linha valerem o dobro.\n24. ★★ Plataforma: crie uma terceira fase.\n25. ★★★ WAKATTA BROS: adicione um segundo tipo de inimigo que pula.\n26. ★★★ Crie um jogo seu do zero (sugestões: Frogger, Tetris, Space Race) dentro do orçamento de 29 868 ciclos. Meça a carga com a aba CPU.\n\n## Wakatta C: struct e switch (capítulo 15)\n\n27. ★★ Reescreva o exemplo C 12 (colisão) trocando os vetores paralelos `mx[]`, `my[]` por um vetor de `struct Moeda { int x; int y; char viva; }`. Compare o Assembly de `mx[i]` com o de `moedas[i].x`.\n28. ★★★ Um `switch` com 8 casos consecutivos (0 a 7) gera 8 comparações. Escreva à mão, em Assembly, a versão com **tabela de saltos** (`.WORD` com os endereços dos casos; copie o endereço escolhido para duas posições de memória e use `JMP (endereço)`) e meça os ciclos dos dois jeitos para o último caso.\n\n## Respostas e dicas\n\n- **1**: `$07 %00000111`, `$40`, `$64`, `$C8`, `$FF`.\n- **2**: `$7F + 1 = $80`: N = 1, V = 1 (dois positivos deram negativo), Z = 0, C = 0.\n- **3**: `$1234 + $0FCD = $2201` — some primeiro os bytes baixos (`$34 + $CD = $101`, C = 1), depois os altos com o carry.\n- **4**: `LDA $10` = 3 ciclos (2 bytes + dado); `LDA $3010` = 4; `LDA ($20),Y` = 5 (2 bytes + 2 do ponteiro + dado).\n- **27**: `sizeof(struct Moeda)` = 5, que não é potência de 2: com índice variável, `moedas[i]` multiplica `i` por 5 (deslocamentos e somas). Vetores paralelos só dobram o índice. Trocar `viva` de lugar não muda nada — não há preenchimento.\n- **28**: a cadeia custa cerca de 10 ciclos por caso testado; a tabela custa o mesmo para qualquer caso (dobra o índice, carrega o endereço, salta). Vale a pena a partir de uns 4–5 casos consecutivos.\n- **16**: 10 = `%1010` tem 2 bits ligados; 11 = `%1011` tem 3 — os dois usam deslocamentos (até 4 bits). Para ver `__mul16`, use uma constante com mais de 4 bits ligados, como 31 ou 255.\n"},{"caminho":"docs/22-guia-do-professor.md","titulo":"22. Guia do professor","texto":"# 22. Guia do professor\n\nEste guia sugere como usar a Wakatta8bits em disciplinas de **Organização e Arquitetura de Computadores**, **Programação de Baixo Nível**, **Compiladores** e **Desenvolvimento de Jogos**. É uma proposta: adapte ao seu plano de ensino.\n\n## Requisitos\n\n- Um navegador moderno (Chrome, Firefox, Edge, Safari). Nada a instalar; funciona sem internet depois de copiado.\n- Pode ser aberto direto do disco (`index.html`) ou publicado em qualquer servidor de arquivos estáticos.\n- Os trabalhos dos alunos ficam no navegador de cada um (localStorage). Peça a entrega por **Exportar** (`.wakatta.json`) ou **Salvar** (`.c`/`.asm`).\n\n## Sequência sugerida (16 encontros)\n\n| Encontro | Tema | Capítulos | Exemplos |\n|---|---|---|---|\n| 1 | Apresentação; sistemas de numeração | 0, 2 | Hardware 01 |\n| 2 | Blocos do computador; barramento | 3 | Hardware 02, 05 |\n| 3 | CPU: registradores e flags | 4 | Hardware 01, 03 |\n| 4 | Modos de endereçamento; ciclos | 5, 6 | Assembly 06 |\n| 5 | Laços e desvios | 7 | Assembly 06, 08 |\n| 6 | Pilha e sub-rotinas | 8 | Hardware 04, Assembly 07 |\n| 7 | E/S mapeada; console | 9 | Assembly 09 |\n| 8 | **Avaliação 1** (Assembly) | 21 (1–9) | |\n| 9 | Vídeo: pixels, paleta, tiles | 11, 12 | Assembly 10–12 |\n| 10 | Sprites e controles | 11, 12 | Assembly 13, 17 |\n| 11 | Interrupções e tempo | 10 | Assembly 14 |\n| 12 | Som | 13 | Assembly 15, C 10 |\n| 13 | Do C ao Assembly | 14, 15 | C 01–05 |\n| 14 | Biblioteca e laço de jogo; struct e switch | 15–17 | C 06–13 |\n| 15 | Estudo de um jogo | 18, 19 | Jogos |\n| 16 | **Avaliação 2** (projeto de jogo) | 21 (20–26) | |\n\nPara uma disciplina de Arquitetura sem programação de jogos, os encontros 1–12 bastam. Para Compiladores, use os capítulos 14–15 e o código de `src/compiler` (cerca de 2 000 linhas comentadas).\n\n## Atividades práticas\n\n- **Rastreamento**: dê um programa curto e peça a tabela de A, X, Y, flags e ciclos após cada instrução. A IDE confere a resposta (Passo + aba CPU).\n- **Barramento**: com a aba Barramento, peça para identificar quais acessos são busca de instrução, busca de operando e acesso a dado.\n- **Engenharia reversa**: dê um trecho do Assembly gerado (aba C → Assembly) e peça o C que o originou.\n- **Otimização**: peça para reduzir os ciclos de um laço; o número aparece no painel CPU.\n- **Projeto**: um jogo pequeno com requisitos mínimos (sprites, placar, som, carga < 50 % do quadro).\n\n## Rubrica sugerida para o projeto de jogo\n\n| Critério | Peso |\n|---|---|\n| Funciona sem erros de execução | 25 % |\n| Usa tiles, sprites, entrada e som | 25 % |\n| Código organizado e comentado | 20 % |\n| Respeita o orçamento de ciclos (medido) | 15 % |\n| Relatório: explicação de uma decisão técnica | 15 % |\n\n## Avaliação automática\n\nComo a máquina é determinística, é possível corrigir trabalhos automaticamente em Node.js (sem navegador): compile o programa com `compilarC`, execute N quadros com teclas programadas e confira a RAM ou o texto do console. Os testes em `tests/exemplos_jogos.test.js` mostram como fazer.\n\n## Cuidados\n\n- Lembre que a arquitetura é **inspirada**, não idêntica, a consoles reais (capítulo 23). Ao comparar com o 6502, destaque as diferenças.\n- Wakatta C tem `struct`, `typedef`, `enum` e `switch`, mas **não** tem `float` nem struct passada por valor (use ponteiros): avise antes de propor exercícios que precisem disso.\n- O projeto é independente e não possui vínculo, endosso ou homologação institucional.\n"},{"caminho":"docs/23-limitacoes-e-diferencas.md","titulo":"23. Limitações e diferenças","texto":"# 23. Limitações e diferenças\n\nEste capítulo lista, com honestidade, o que a Wakatta8bits **não faz** e onde ela **difere** do hardware que a inspirou.\n\n## Diferenças intencionais em relação ao 6502 / NES\n\n| Assunto | Wakatta8bits | Hardware original | Motivo |\n|---|---|---|---|\n| Opcodes | numerados em sequência ($00–$BC) | tabela irregular | gerados da tabela da ISA, fáceis de listar |\n| Instruções extras | ADD, SUB, PHX/PHY/PLX/PLY, STZ, BRA, HLT, WAI, modo `n,S` | não existem no 6502 | didática e suporte ao compilador C |\n| Modo decimal (BCD) | não existe (sem SED/CLD) | existe no 6502 (desligado no NES) | simplificação |\n| Endereço empilhado pelo JSR | instrução seguinte | instrução seguinte − 1 | mais fácil de entender |\n| Ciclos | regra simples (1 por acesso + extras fixos) | tabela com casos especiais (cruzamento de página etc.) | explicável em sala |\n| Bug do `JMP ($xxFF)` | não existe | existe | — |\n| Erros de pilha | a CPU para com mensagem | a pilha dá a volta silenciosamente | depuração |\n| Mapa de memória | 24 KB de RAM, E/S em $6000 | 2 KB de RAM, E/S em $2000/$4000, cartucho com mappers | simplicidade |\n| Camada bitmap | existe | não existe | primeiras aulas de gráficos |\n| Atributos de cor | por tile | por bloco de 16 × 16 | simplicidade |\n| Tilemap | 64 × 60 tiles, um só | 2 a 4 *nametables* conforme o espelhamento | simplicidade |\n| `SPLIT_Y` | registrador de divisão de tela | exige sprite 0 hit / IRQ do mapper | didática |\n| Colisão entre sprites | por hardware (`COL_A`/`COL_B`) | não existe | didática |\n| Sprites por linha | 16 | 8 | menos tremulação nos jogos |\n| Paleta | 256 cores calculadas (matiz × luminosidade) | 54 cores fixas | variedade |\n| Controles | bordas de pressionar/soltar prontas | leitura serial bit a bit | didática |\n| APU | frequência em Hz, envelope e sweep simplificados; sem canal DMC | período, contadores e DMC | didática |\n| Emulação | por instrução, PPU por linha | ciclo a ciclo | desempenho e clareza |\n\nA Wakatta8bits **não executa ROMs de outros consoles** e não pretende fazê-lo.\n\n## Limitações do Wakatta C\n\nVeja a matriz completa no capítulo 15. Resumo do que **não** existe: `union`, struct passada ou devolvida **por valor** (use ponteiros), struct local com inicializador, `float`/`double`, `long`, `signed char`, `goto`, ponteiros para função, operador vírgula, macros com parâmetros, `#if`, escapes `\\x`, vetores locais com inicializador. Vetores locais são estáticos, portanto funções que os usam não são reentrantes.\n\nA pilha tem 256 bytes: recursões de algumas dezenas de níveis funcionam; cerca de 100 níveis de uma função simples estouram a pilha (com mensagem).\n\n## Limitações do hardware simulado\n\n- Nenhum dispositivo gera **IRQ** (o vetor e as instruções SEI/CLI existem).\n- **Sem leitura de VRAM com atraso** (*buffered read*) nem efeitos de temporização dentro de uma linha: mudanças na PPU valem a partir da linha seguinte.\n- **Sem salvar estado em bateria**: a RAM não persiste entre sessões (os programas-fonte sim, no navegador).\n- **Sem mappers**: a ROM é limitada a ~32 KB ($8000–$FFF9).\n- O **ruído** usa um registrador de deslocamento de 15 bits, mas a afinação não reproduz a tabela original.\n\n## Limitações da IDE\n\n- Os projetos ficam no **localStorage** do navegador: limpar os dados do site apaga o salvamento automático. Exporte os trabalhos importantes.\n- O editor é simples (textarea com realce): sem autocompletar, sem múltiplos arquivos por projeto.\n- O áudio exige um clique para começar (regra dos navegadores) e pode ter lacunas em computadores lentos ou em velocidades abaixo de 100 %.\n- Abaixo de ~1 000 px de largura o layout passa para uma coluna; em celulares funciona, mas é apertado.\n- Não há backend: nada é enviado para servidores, não há contas de usuário nem entrega de trabalhos integrada.\n\n## O que já foi verificado\n\n- 362 testes automáticos (`node --test tests/*.test.js`): instruções, assembler, hardware, compilador, todos os 30 exemplos e os 9 jogos.\n- WAKATTA BROS é completado por um piloto automático (`tools/verificar-wakatta-bros.mjs`).\n- A IDE foi testada no Chrome. Outros navegadores não foram testados sistematicamente.\n"},{"caminho":"docs/faq.md","titulo":"Perguntas frequentes","texto":"# Perguntas frequentes\n\n**Preciso instalar alguma coisa?**\nNão. Abra `index.html` ou `ide.html` num navegador moderno. Funciona até sem internet.\n\n**Meus programas ficam salvos onde?**\nNo navegador (localStorage), automaticamente, um por modo. Para guardar de verdade ou entregar ao professor, use **Salvar** ou **Exportar**.\n\n**A Wakatta8bits roda jogos de NES?**\nNão. A arquitetura é inspirada, mas diferente (capítulo 23). Ela executa apenas programas escritos para ela.\n\n**Por que `char` não aceita números negativos?**\nEm Wakatta C, `char` é sem sinal (0–255), como é natural numa CPU de 8 bits. Use `int` para negativos.\n\n**Posso usar `struct`, `switch` ou `float`?**\n`struct`, `typedef`, `enum` e `switch`, sim (capítulo 15 e exemplo C 13). Para passar uma struct a uma função, use um ponteiro (`struct Ator *a`). `float` não existe: a CPU só faz contas com inteiros — use inteiros em escala (por exemplo, posição × 16).\n\n**Meu jogo ficou lento. Por quê?**\nO trabalho de um quadro passou de 29 868 ciclos. Veja as técnicas do capítulo 17.\n\n**As teclas não funcionam no jogo.**\nClique na tela do console: enquanto o cursor está no editor, as teclas vão para o código. O programa também precisa estar executando.\n\n**Não sai som.**\nClique em **🔇 Som** ou na tela: os navegadores só liberam áudio depois de um clique.\nO som não depende de servidor nem de rede: funciona por duplo clique (`file://`) e no GitHub Pages. Se aparecer um erro, confira se o navegador não está com a aba silenciada.\n\n**Cliquei em Compilar e nada aconteceu na tela.**\nÉ o esperado: **Compilar só compila** e carrega o programa, parado em `$8000`. Clique em **▶ Executar** (F5) para rodar, ou em **⏭ Passo** / **⏯ Passo a passo** para ver instrução por instrução.\n\n**O que significa \"Escrita em ROM ignorada\"?**\nO programa tentou escrever em $8000–$FFFF, onde ficam o código e as constantes. Geralmente é um ponteiro errado.\n\n**Por que os números aleatórios se repetem a cada reset?**\nO gerador começa sempre da mesma semente (determinismo). Escreva em `RNG` um valor que dependa do jogador, como o contador de quadros no momento em que ele aperta START.\n\n**Posso usar um gamepad?**\nSim, qualquer controle reconhecido pela Gamepad API do navegador (USB ou Bluetooth). Em telas de toque, use o joystick virtual (🎮).\n\n**Posso usar a Wakatta8bits nas minhas aulas?**\nSim, a licença é MIT. Veja o capítulo 22. O projeto não tem vínculo, endosso ou homologação institucional.\n\n**Como rodo os testes?**\nCom Node.js 18 ou mais novo: `node --test tests/*.test.js`.\n\n**Como gero de novo o pacote `dist/wakatta8bits.js` depois de mudar o código?**\n`node tools/build.mjs`. Ele também embute exemplos, jogos e esta documentação.\n"},{"caminho":"docs/glossario.md","titulo":"Glossário","texto":"# Glossário\n\n| Termo | Significado |\n|---|---|\n| **Acumulador (A)** | registrador onde ficam os resultados das operações aritméticas e lógicas |\n| **APU** | *Audio Processing Unit*: o processador de som (capítulo 13) |\n| **Assembler** | programa que traduz Assembly (texto) em código de máquina (bytes) |\n| **Atributo** | byte que define subpaleta e espelhamento de um tile ou sprite |\n| **Backdrop** | cor de fundo da tela, entrada $3F00 da paleta |\n| **Barramento** | conjunto de linhas que liga CPU, memória e dispositivos (endereço, dados, controle) |\n| **Breakpoint** | ponto de parada: a execução pausa ao chegar nele |\n| **Byte** | 8 bits; valores de 0 a 255 |\n| **Carry (C)** | flag de \"vai-um\" / \"não houve empréstimo\" |\n| **Ciclo** | unidade de tempo da CPU; um quadro tem 29 868 |\n| **Compilador** | programa que traduz uma linguagem de alto nível (C) para Assembly |\n| **Complemento de dois** | representação de números negativos em binário |\n| **crt0** | código de partida que prepara a memória e chama `main` |\n| **DMA** | *Direct Memory Access*: cópia de bloco feita pelo hardware sem a CPU executar instruções |\n| **Envelope** | variação automática do volume de uma nota ao longo do tempo |\n| **E/S mapeada em memória** | dispositivos acessados por endereços, com as mesmas instruções de memória |\n| **Flag** | bit do registrador P que indica uma condição do último resultado |\n| **Little-endian** | ordem em que o byte baixo de um número de 16 bits vem primeiro |\n| **Metatile** | bloco maior (ex.: 16 × 16) formado por vários tiles |\n| **NMI** | *Non-Maskable Interrupt*: interrupção que não pode ser desligada pela flag I; aqui, gerada no VBlank |\n| **Opcode** | código numérico de uma instrução |\n| **OAM** | *Object Attribute Memory*: memória com a posição, tile e atributos dos 64 sprites |\n| **Página zero** | endereços $0000–$00FF, acessados com instruções menores e mais rápidas |\n| **Paleta** | conjunto de cores disponíveis; a subpaleta escolhe 4 delas para um tile |\n| **PC** | *Program Counter*: endereço da próxima instrução |\n| **Peephole** | otimização que examina pequenas janelas de instruções vizinhas |\n| **Pilha** | região de memória LIFO ($0100–$01FF) usada por chamadas, interrupções e variáveis locais |\n| **PPU** | *Picture Processing Unit*: o processador de vídeo (capítulo 11) |\n| **Quadro** | uma imagem completa da tela; 60 por segundo |\n| **Registrador** | pequena memória dentro da CPU (A, X, Y, SP, PC, P) |\n| **ROM** | memória somente de leitura; aqui guarda o programa |\n| **Scroll** | deslocamento da área visível sobre o tilemap |\n| **SP** | *Stack Pointer*: indica o topo da pilha |\n| **Sprite** | objeto móvel desenhado sobre o fundo |\n| **Subpixel** | fração de pixel, usada para movimentos suaves com inteiros |\n| **Sweep** | variação automática da frequência de uma nota |\n| **Tile** | bloco de 8 × 8 pixels com 4 cores |\n| **Tilemap** | grade de números de tiles que forma o fundo |\n| **VBlank** | intervalo vertical: período entre quadros em que a PPU não desenha |\n| **VRAM** | memória de vídeo da PPU (tiles, tilemap, atributos, paleta) |\n"}];
+
+
+// ===== src/compiler/lexer.js =====
+// =============================================================================
+// Wakatta C — Analisador léxico e pré-processador simplificado
+// Desenvolvido por Prof. Dr. Eduardo Wenzel Brião.
+//
+// Etapa 1 do pipeline: código-fonte → tokens.
+// O pré-processador trata #include <wakatta.h>, #define NOME valor (macros sem
+// parâmetros), #undef, #ifdef/#ifndef/#else/#endif. Linhas de diretiva viram
+// linhas vazias, preservando a numeração para as mensagens de erro.
+// =============================================================================
+
+class ErroC extends Error {
+  constructor(msg, tok, arquivo) {
+    const l = tok?.linha ?? 0, c = tok?.coluna ?? 0;
+    super(`${arquivo || tok?.arq || 'programa.c'}:${l}:${c}: ${msg}`);
+    this.name = 'ErroC';
+    this.linha = l; this.coluna = c; this.arquivo = arquivo || tok?.arq || 'programa.c';
+    this.msgCurta = msg;
+  }
+}
+
+const PALAVRAS_CHAVE = new Set([
+  'int', 'char', 'void', 'unsigned', 'signed', 'const', 'volatile', 'static', 'if', 'else', 'while',
+  'do', 'for', 'return', 'break', 'continue', 'sizeof', 'asm',
+  // reconhecidas para dar mensagem clara de "não suportado":
+  'struct', 'union', 'enum', 'switch', 'case', 'default', 'goto', 'typedef', 'long', 'short', 'float', 'double', 'extern',
+]);
+
+const OPERADORES = ['<<=', '>>=', '...', '->', '++', '--', '<<', '>>', '<=', '>=', '==', '!=', '&&', '||',
+  '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=',
+  '+', '-', '*', '/', '%', '&', '|', '^', '~', '!', '<', '>', '=', '?', ':', ';', ',', '.', '(', ')', '[', ']', '{', '}'];
+
+function escape(ch, tok, arq) {
+  const m = { n: 10, t: 9, r: 13, 0: 0, '\\': 92, "'": 39, '"': 34, a: 7, b: 8 };
+  if (ch in m) return m[ch];
+  throw new ErroC(`Sequência de escape desconhecida: \\${ch}`, tok, arq);
+}
+
+/** Converte texto em tokens: {k, v, linha, coluna, arq}. */
+function lex(fonte, arq = 'programa.c') {
+  const toks = [];
+  let i = 0, linha = 1, col = 1;
+  const n = fonte.length;
+  const avanca = (k) => { for (let j = 0; j < k; j++) { if (fonte[i] === '\n') { linha++; col = 1; } else col++; i++; } };
+  while (i < n) {
+    const c = fonte[i];
+    if (c === ' ' || c === '\t' || c === '\r' || c === '\n') { avanca(1); continue; }
+    if (c === '/' && fonte[i + 1] === '/') { while (i < n && fonte[i] !== '\n') avanca(1); continue; }
+    if (c === '/' && fonte[i + 1] === '*') {
+      const ini = { linha, coluna: col };
+      avanca(2);
+      while (i < n && !(fonte[i] === '*' && fonte[i + 1] === '/')) avanca(1);
+      if (i >= n) throw new ErroC('Comentário /* sem fechamento */.', ini, arq);
+      avanca(2); continue;
+    }
+    const tok = { linha, coluna: col, arq };
+    if (/[0-9]/.test(c)) {
+      const m = /^(0[xX][0-9a-fA-F]+|0[bB][01]+|\d+)[uUlL]*/.exec(fonte.slice(i, i + 40));
+      const t = m[1];
+      const v = /^0[xX]/.test(t) ? parseInt(t.slice(2), 16) : /^0[bB]/.test(t) ? parseInt(t.slice(2), 2)
+        : (t.length > 1 && t[0] === '0') ? parseInt(t, 8) : parseInt(t, 10);
+      if (/[a-zA-Z_]/.test(fonte[i + m[0].length] || '')) throw new ErroC(`Número mal formado perto de "${fonte.slice(i, i + 8)}".`, tok, arq);
+      toks.push({ ...tok, k: 'num', v, txt: m[0] });
+      avanca(m[0].length); continue;
+    }
+    if (/[A-Za-z_]/.test(c)) {
+      const m = /^[A-Za-z_]\w*/.exec(fonte.slice(i, i + 64));
+      const w = m[0];
+      toks.push({ ...tok, k: PALAVRAS_CHAVE.has(w) ? 'kw' : 'id', v: w });
+      avanca(w.length); continue;
+    }
+    if (c === "'") {
+      avanca(1);
+      let v;
+      if (fonte[i] === '\\') { avanca(1); v = escape(fonte[i], tok, arq); avanca(1); }
+      else { v = fonte.charCodeAt(i); avanca(1); }
+      if (fonte[i] !== "'") throw new ErroC('Caractere literal mal formado (use aspas simples com 1 caractere).', tok, arq);
+      avanca(1);
+      toks.push({ ...tok, k: 'num', v, txt: 'char' });
+      continue;
+    }
+    if (c === '"') {
+      avanca(1);
+      let s = '';
+      while (i < n && fonte[i] !== '"') {
+        if (fonte[i] === '\n') throw new ErroC('Texto (string) sem aspas de fechamento.', tok, arq);
+        if (fonte[i] === '\\') { avanca(1); s += String.fromCharCode(escape(fonte[i], tok, arq)); avanca(1); }
+        else { s += fonte[i]; avanca(1); }
+      }
+      if (i >= n) throw new ErroC('Texto (string) sem aspas de fechamento.', tok, arq);
+      avanca(1);
+      // concatenação de literais adjacentes: "abc" "def"
+      const ult = toks[toks.length - 1];
+      if (ult && ult.k === 'str') ult.v += s; else toks.push({ ...tok, k: 'str', v: s });
+      continue;
+    }
+    const op = OPERADORES.find(o => fonte.startsWith(o, i));
+    if (!op) throw new ErroC(`Caractere inesperado: "${c}"`, tok, arq);
+    toks.push({ ...tok, k: 'op', v: op });
+    avanca(op.length);
+  }
+  toks.push({ k: 'eof', v: 'fim do arquivo', linha, coluna: col, arq });
+  return toks;
+}
+
+/**
+ * Pré-processa e tokeniza.
+ * @param fonte  texto
+ * @param arq    nome do arquivo (mensagens)
+ * @param incluir função(nome) → {texto, arq} | null  (arquivos de cabeçalho)
+ * @param macros Map compartilhado de macros
+ */
+function preprocessar(fonte, arq, incluir, macros = new Map(), incluidos = new Set()) {
+  const linhas = fonte.split(/\r?\n/);
+  const saida = [];
+  const pilha = [];               // condicionais: true = ativo
+  const ativo = () => pilha.every(Boolean);
+  const prefixo = [];             // tokens dos cabeçalhos incluídos
+  linhas.forEach((l, idx) => {
+    const m = /^\s*#\s*(\w+)\s*(.*)$/.exec(l);
+    if (!m) { saida.push(ativo() ? l : ''); return; }
+    saida.push('');
+    const [, dir, resto] = m;
+    const tok = { linha: idx + 1, coluna: 1, arq };
+    if (dir === 'ifdef' || dir === 'ifndef') { const def = macros.has(resto.trim()); pilha.push(dir === 'ifdef' ? def : !def); return; }
+    if (dir === 'else') { if (!pilha.length) throw new ErroC('#else sem #ifdef.', tok); pilha[pilha.length - 1] = !pilha[pilha.length - 1]; return; }
+    if (dir === 'endif') { if (!pilha.length) throw new ErroC('#endif sem #ifdef.', tok); pilha.pop(); return; }
+    if (!ativo()) return;
+    if (dir === 'include') {
+      const mm = /^[<"]([\w./-]+)[>"]/.exec(resto.trim());
+      if (!mm) throw new ErroC('Uso: #include <arquivo.h>', tok);
+      if (incluidos.has(mm[1])) return;             // proteção contra inclusão dupla
+      incluidos.add(mm[1]);
+      const inc = incluir(mm[1]);
+      if (!inc) throw new ErroC(`Arquivo de cabeçalho não encontrado: ${mm[1]}`, tok);
+      const r = preprocessar(inc.texto, inc.arq, incluir, macros, incluidos);
+      prefixo.push(...r.tokens.slice(0, -1));
+      return;
+    }
+    if (dir === 'define') {
+      const md = /^([A-Za-z_]\w*)(\()?\s*(.*)$/.exec(resto);
+      if (!md) throw new ErroC('Uso: #define NOME valor', tok);
+      if (md[2]) throw new ErroC('Macros com parâmetros não são suportadas nesta versão (use uma função).', tok);
+      const corpo = lex(md[3].replace(/\/\/.*$/, ''), arq).slice(0, -1).map(t => ({ ...t, linha: idx + 1 }));
+      macros.set(md[1], corpo);
+      return;
+    }
+    if (dir === 'undef') { macros.delete(resto.trim()); return; }
+    if (dir === 'pragma') return;
+    throw new ErroC(`Diretiva de pré-processador não suportada: #${dir}`, tok);
+  });
+  if (pilha.length) throw new ErroC('#ifdef sem #endif.', { linha: linhas.length, coluna: 1, arq });
+  const toks = lex(saida.join('\n'), arq);
+  return { tokens: [...prefixo, ...expandir(toks, macros)], macros };
+}
+
+/** Substitui identificadores que são macros (com proteção contra recursão). */
+function expandir(toks, macros, emExpansao = new Set()) {
+  const out = [];
+  for (const t of toks) {
+    if (t.k === 'id' && macros.has(t.v) && !emExpansao.has(t.v)) {
+      emExpansao.add(t.v);
+      const corpo = macros.get(t.v).map(x => ({ ...x, linha: t.linha, coluna: t.coluna, arq: t.arq }));
+      out.push(...expandir(corpo, macros, emExpansao));
+      emExpansao.delete(t.v);
+    } else out.push(t);
+  }
+  return out;
+}
+
+
+// ===== src/compiler/parser.js =====
+// =============================================================================
+// Wakatta C — Analisador sintático (tokens → AST)
+// Desenvolvido por Prof. Dr. Eduardo Wenzel Brião.
+//
+// Etapa 2 do pipeline. Descida recursiva; precedência de operadores do C.
+// Recursos não suportados (union, float, goto…) geram erro explicativo.
+// struct, enum e typedef são resolvidos aqui (tipos); switch vira nó da AST.
+// =============================================================================
+
+// ------------------------------------------------------------------ tipos
+const T = {
+  char: { k: 'char', uns: true },
+  int: { k: 'int', uns: false },
+  uint: { k: 'int', uns: true },
+  void: { k: 'void' },
+};
+const ptr = (to) => ({ k: 'ptr', to });
+const tamanho = (t) => t.k === 'char' ? 1 : (t.k === 'int' || t.k === 'ptr') ? 2 : t.k === 'array' ? t.n * tamanho(t.of) : t.k === 'struct' ? (t.tam ?? 0) : 0;
+/** Tipo struct (único por etiqueta): campos e tamanho são preenchidos pela análise semântica. */
+const novoStruct = (tag, tok) => ({ k: 'struct', tag, tok, def: null, campos: null, tam: undefined });
+const ehInteiro = (t) => t.k === 'char' || t.k === 'int';
+const ehPonteiro = (t) => t.k === 'ptr' || t.k === 'array';
+const alvoDe = (t) => t.k === 'ptr' ? t.to : t.k === 'array' ? t.of : null;
+function nomeTipo(t) {
+  if (!t) return '?';
+  switch (t.k) {
+    case 'char': return 'char';
+    case 'int': return t.uns ? 'unsigned int' : 'int';
+    case 'void': return 'void';
+    case 'ptr': return nomeTipo(t.to) + '*';
+    case 'array': return `${nomeTipo(t.of)}[${t.n}]`;
+    case 'func': return `${nomeTipo(t.ret)}(…)`;
+    case 'struct': return `struct ${t.tag}`;
+  }
+  return t.k;
+}
+
+const NAO_SUPORTADO = {
+  union: 'union não é suportado nesta versão; use struct.',
+  goto: 'goto não é suportado.',
+  long: 'long não é suportado: int tem 16 bits e char 8 bits.',
+  short: 'short não é suportado: use int (16 bits).',
+  float: 'Ponto flutuante não existe na Wakatta8bits (CPU de inteiros de 8 bits).',
+  double: 'Ponto flutuante não existe na Wakatta8bits (CPU de inteiros de 8 bits).',
+  extern: 'extern não é suportado: todo o programa é compilado junto.',
+};
+
+const ESPECIFICADORES = new Set(['int', 'char', 'void', 'unsigned', 'signed', 'const', 'volatile', 'static', 'struct', 'enum', 'typedef']);
+
+function analisar(tokens) {
+  let p = 0;
+  const ver = (k = 0) => tokens[p + k];
+  const prox = () => tokens[p++];
+  const eh = (v, k = 0) => { const t = tokens[p + k]; return t && (t.k === 'op' || t.k === 'kw') && t.v === v; };
+  const erro = (msg, t = ver()) => { throw new ErroC(msg, t); };
+  const espera = (v) => {
+    if (!eh(v)) {
+      const t = ver();
+      erro(`Esperado "${v}", encontrado ${t.k === 'eof' ? 'o fim do arquivo' : `"${t.v}"`}.`, t);
+    }
+    return prox();
+  };
+  const verificarSuportado = (t) => { if (t.k === 'kw' && NAO_SUPORTADO[t.v]) erro(NAO_SUPORTADO[t.v], t); };
+  const typedefs = new Map();      // nome → tipo (typedef vale do ponto da declaração até o fim do arquivo)
+  const structs = new Map();       // etiqueta → tipo struct (um único espaço de etiquetas, global)
+  let anonimos = 0;
+  const comecaTipo = (k = 0) => {
+    const t = ver(k); verificarSuportado(t);
+    return (t.k === 'kw' && ESPECIFICADORES.has(t.v)) || (t.k === 'id' && typedefs.has(t.v));
+  };
+
+  /** struct Etiqueta { campos }  |  struct Etiqueta  |  struct { campos } */
+  function especificadorStruct(tk, defs) {
+    let tag = null, tagTok = tk;
+    if (ver().k === 'id') { tagTok = prox(); tag = tagTok.v; }
+    if (!eh('{')) {
+      if (!tag) erro('struct sem nome precisa da lista de campos entre { }.', ver());
+      if (!structs.has(tag)) structs.set(tag, novoStruct(tag, tagTok));   // referência adiantada (ex.: ponteiro)
+      return structs.get(tag);
+    }
+    let st = tag ? structs.get(tag) : null;
+    if (st && st.def) erro(`struct ${tag} já foi definida.`, tagTok);
+    if (!st) { st = novoStruct(tag || `(anônima ${++anonimos})`, tagTok); if (tag) structs.set(tag, st); }
+    const ta = espera('{');
+    const campos = [];
+    while (!eh('}')) {
+      if (ver().k === 'eof') erro('struct sem "}" de fechamento.', ta);
+      const e = especificadores(defs);
+      if (e.estatico || e.typedef) erro('Campo de struct não pode ser static nem typedef.', ver());
+      do {
+        const d = declarador(e.tipo);
+        if (d.tipo.k === 'func') erro('Campo de struct não pode ser função (ponteiros para função não são suportados).', d.tok);
+        campos.push({ nome: d.nome, tipo: d.tipo, tok: d.tok });
+      } while (eh(',') && prox());
+      espera(';');
+    }
+    espera('}');
+    if (!campos.length) erro(`struct ${st.tag} precisa de pelo menos um campo.`, tagTok);
+    st.def = { campos, tok: tagTok };
+    defs.push({ n: 'structdef', tipo: st, tok: tagTok });
+    return st;
+  }
+
+  /** enum Etiqueta { A, B = 5, C }  →  tipo int; as constantes vão para "defs". */
+  function especificadorEnum(tk, defs) {
+    if (ver().k === 'id') prox();                  // a etiqueta não cria tipo novo: enum é int
+    if (!eh('{')) return T.int;
+    const ta = prox(), itens = [];
+    while (!eh('}')) {
+      const nt = ver();
+      if (nt.k !== 'id') erro(`Nome de constante esperado no enum, encontrado "${nt.v}".`, nt);
+      prox();
+      let e = null;
+      if (eh('=')) { prox(); e = condicional(); }
+      itens.push({ nome: nt.v, e, tok: nt });
+      if (!eh('}')) espera(',');
+    }
+    espera('}');
+    if (!itens.length) erro('enum precisa de pelo menos uma constante.', ta);
+    defs.push({ n: 'enumdef', itens, tok: tk });
+    return T.int;
+  }
+
+  /** Lê especificadores: retorna {tipo, constante, estatico, typedef, defs}. */
+  function especificadores(defs = []) {
+    const t0 = ver();
+    let base = null, uns = null, constante = false, estatico = false, ehTypedef = false, tipoPronto = null;
+    while (comecaTipo()) {
+      if (ver().k === 'id' && (base || tipoPronto)) break;     // nome de typedef já usado como tipo: o resto é declarador
+      const t = prox();
+      if (t.k === 'id') { if (uns !== null) erro(`"${t.v}" é um typedef e não pode ser unsigned/signed.`, t); tipoPronto = typedefs.get(t.v); continue; }
+      switch (t.v) {
+        case 'const': constante = true; break;
+        case 'volatile': break;                   // aceito e ignorado (todo acesso já é real)
+        case 'static': estatico = true; break;
+        case 'typedef': ehTypedef = true; break;
+        case 'unsigned': uns = true; break;
+        case 'signed': uns = false; break;
+        case 'struct': if (base || tipoPronto) erro('Tipo duplicado: "struct".', t); tipoPronto = especificadorStruct(t, defs); break;
+        case 'enum': if (base || tipoPronto) erro('Tipo duplicado: "enum".', t); tipoPronto = especificadorEnum(t, defs); break;
+        default: if (base || tipoPronto) erro(`Tipo duplicado: "${t.v}".`, t); base = t.v;
+      }
+    }
+    if (tipoPronto) {
+      if (uns !== null) erro('struct, enum e typedef não podem ser unsigned/signed.', t0);
+      return { tipo: tipoPronto, constante, estatico, typedef: ehTypedef, defs };
+    }
+    if (!base) { if (uns !== null) base = 'int'; else erro('Tipo esperado (int, char, void, struct…).', t0); }
+    let tipo;
+    if (base === 'char') { if (uns === false) erro('signed char não é suportado: char tem 8 bits sem sinal.', t0); tipo = T.char; }
+    else if (base === 'int') tipo = uns ? T.uint : T.int;
+    else { if (uns !== null) erro('void não pode ser unsigned/signed.', t0); tipo = T.void; }
+    return { tipo, constante, estatico, typedef: ehTypedef, defs };
+  }
+  /** Registra os nomes de um "typedef …;" (sem gerar variáveis). */
+  function registrarTypedef(e, d) {
+    if (d.tipo.k === 'func') erro('typedef de função não é suportado (ponteiros para função não existem).', d.tok);
+    if (typedefs.has(d.nome)) erro(`typedef "${d.nome}" já foi declarado.`, d.tok);
+    typedefs.set(d.nome, d.tipo);
+  }
+
+  /** Declarador: ponteiros, nome, vetores ou parâmetros de função. */
+  function declarador(tipoBase, abstrato = false) {
+    let tipo = tipoBase;
+    while (eh('*')) { prox(); tipo = ptr(tipo); while (eh('const') || eh('volatile')) prox(); }
+    let nomeTok = null;
+    if (ver().k === 'id') nomeTok = prox();
+    else if (!abstrato) erro(`Nome esperado na declaração, encontrado "${ver().v}".`);
+    if (eh('(') && !abstrato) {
+      prox();
+      const params = [];
+      if (eh('void') && eh(')', 1)) { prox(); }
+      else if (!eh(')')) {
+        do {
+          if (eh('...')) erro('Funções com número variável de argumentos não são suportadas.');
+          const e = especificadores();
+          const d = declarador(e.tipo);
+          let pt = d.tipo;
+          if (pt.k === 'array') pt = ptr(pt.of);     // vetor como parâmetro vira ponteiro
+          if (pt.k === 'void') erro('Parâmetro não pode ser void.', d.tok);
+          if (pt.k === 'struct') erro(`Parâmetro "${d.nome}" do tipo struct por valor não é suportado; passe um ponteiro (${nomeTipo(pt)} *${d.nome}).`, d.tok);
+          if (e.defs.length) erro('Defina a struct/enum fora da lista de parâmetros.', d.tok);
+          params.push({ nome: d.nome, tipo: pt, tok: d.tok });
+        } while (eh(',') && prox());
+      }
+      espera(')');
+      return { nome: nomeTok.v, tok: nomeTok, tipo: { k: 'func', ret: tipo, params } };
+    }
+    const dims = [];
+    while (eh('[')) {
+      const tk = prox();
+      if (eh(']')) { prox(); dims.push(null); continue; }
+      const e = expressao();
+      espera(']');
+      dims.push({ e, tok: tk });
+    }
+    for (let i = dims.length - 1; i >= 0; i--) tipo = { k: 'array', of: tipo, n: dims[i] ? dims[i].e : null, tokN: dims[i]?.tok };
+    return { nome: nomeTok?.v, tok: nomeTok || ver(), tipo };
+  }
+
+  /** Inicializador: expressão ou { lista } ou "texto". */
+  function inicializador() {
+    if (eh('{')) {
+      const t = prox(), itens = [];
+      while (!eh('}')) {
+        itens.push(inicializador());
+        if (!eh('}')) espera(',');
+      }
+      espera('}');
+      return { n: 'lista', itens, tok: t };
+    }
+    return atribuicao();
+  }
+
+  // ----------------------------------------------------------- expressões
+  const BIN = [
+    ['||'], ['&&'], ['|'], ['^'], ['&'], ['==', '!='], ['<', '>', '<=', '>='], ['<<', '>>'], ['+', '-'], ['*', '/', '%'],
+  ];
+  function expressao() {
+    const e = atribuicao();
+    if (eh(',')) erro('O operador vírgula não é suportado em expressões.');
+    return e;
+  }
+  function atribuicao() {
+    const a = condicional();
+    const t = ver();
+    if (t.k === 'op' && ['=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<=', '>>='].includes(t.v)) {
+      prox();
+      return { n: 'atr', op: t.v, a, b: atribuicao(), tok: t };
+    }
+    return a;
+  }
+  function condicional() {
+    const c = binaria(0);
+    if (eh('?')) {
+      const t = prox(); const a = expressao(); espera(':'); const b = condicional();
+      return { n: 'cond', c, a, b, tok: t };
+    }
+    return c;
+  }
+  function binaria(nivel) {
+    if (nivel === BIN.length) return unaria();
+    let a = binaria(nivel + 1);
+    while (ver().k === 'op' && BIN[nivel].includes(ver().v)) {
+      const t = prox();
+      a = { n: 'bin', op: t.v, a, b: binaria(nivel + 1), tok: t };
+    }
+    return a;
+  }
+  function unaria() {
+    const t = ver();
+    if (t.k === 'op' && (t.v === '++' || t.v === '--')) { prox(); return { n: 'pre', op: t.v, e: unaria(), tok: t }; }
+    if (t.k === 'op' && ['-', '+', '!', '~', '*', '&'].includes(t.v)) { prox(); return { n: 'un', op: t.v, e: unaria(), tok: t }; }
+    if (t.k === 'kw' && t.v === 'sizeof') {
+      prox();
+      if (eh('(') && comecaTipo(1)) {
+        prox(); const e = especificadores(); const d = declarador(e.tipo, true); espera(')');
+        return { n: 'sizeof', t: d.tipo, tok: t };
+      }
+      return { n: 'sizeofe', e: unaria(), tok: t };
+    }
+    if (eh('(') && comecaTipo(1)) {
+      prox(); const e = especificadores(); const d = declarador(e.tipo, true); espera(')');
+      return { n: 'cast', t: d.tipo, e: unaria(), tok: t };
+    }
+    return posfixa();
+  }
+  function posfixa() {
+    let e = primaria();
+    for (;;) {
+      const t = ver();
+      if (eh('[')) { prox(); const i = expressao(); espera(']'); e = { n: 'idx', a: e, i, tok: t }; }
+      else if (eh('(')) {
+        if (e.n !== 'id') erro('Só é possível chamar funções pelo nome (ponteiros para função não são suportados).', t);
+        prox();
+        const args = [];
+        if (!eh(')')) { do { args.push(atribuicao()); } while (eh(',') && prox()); }
+        espera(')');
+        e = { n: 'chamada', nome: e.nome, args, tok: e.tok };
+      }
+      else if (eh('++') || eh('--')) { prox(); e = { n: 'pos', op: t.v, e, tok: t }; }
+      else if (eh('.') || eh('->')) {
+        prox();
+        const nt = ver();
+        if (nt.k !== 'id') erro(`Nome de campo esperado depois de "${t.v}".`, nt);
+        prox();
+        e = { n: 'campo', a: e, nome: nt.v, seta: t.v === '->', tok: t };
+      }
+      else return e;
+    }
+  }
+  function primaria() {
+    const t = ver();
+    if (t.k === 'num') { prox(); return { n: 'num', v: t.v, tok: t }; }
+    if (t.k === 'str') { prox(); return { n: 'str', v: t.v, tok: t }; }
+    if (t.k === 'id') { prox(); return { n: 'id', nome: t.v, tok: t }; }
+    if (eh('(')) { prox(); const e = expressao(); espera(')'); return e; }
+    verificarSuportado(t);
+    erro(t.k === 'eof' ? 'Expressão incompleta no fim do arquivo.' : `Expressão esperada, encontrado "${t.v}".`, t);
+  }
+
+  // ----------------------------------------------------------- comandos
+  function bloco() {
+    const t = espera('{');
+    const corpo = [];
+    while (!eh('}')) { if (ver().k === 'eof') erro('Bloco sem "}" de fechamento.', t); corpo.push(comando()); }
+    espera('}');
+    return { n: 'bloco', corpo, tok: t };
+  }
+  function declaracaoLocal() {
+    const t = ver();
+    const e = especificadores();
+    const decls = [];
+    if (eh(';') && (e.defs.length || e.tipo.k === 'struct')) { prox(); return { n: 'decl', decls, defs: e.defs, tok: t }; }   // só define/declara struct ou enum
+    if (e.typedef) {
+      do registrarTypedef(e, declarador(e.tipo)); while (eh(',') && prox());
+      espera(';');
+      return { n: 'decl', decls, defs: e.defs, tok: t };
+    }
+    do {
+      const d = declarador(e.tipo);
+      if (d.tipo.k === 'func') erro('Funções não podem ser declaradas dentro de funções.', d.tok);
+      let init = null;
+      if (eh('=')) { prox(); init = inicializador(); }
+      decls.push({ nome: d.nome, tipo: d.tipo, init, tok: d.tok, constante: e.constante, estatico: e.estatico });
+    } while (eh(',') && prox());
+    espera(';');
+    return { n: 'decl', decls, defs: e.defs, tok: t };
+  }
+  function comando() {
+    const t = ver();
+    verificarSuportado(t);
+    if (eh('{')) return bloco();
+    if (comecaTipo()) return declaracaoLocal();
+    if (eh(';')) { prox(); return { n: 'vazio', tok: t }; }
+    if (eh('if')) {
+      prox(); espera('('); const c = expressao(); espera(')');
+      const entao = comando();
+      let senao = null;
+      if (eh('else')) { prox(); senao = comando(); }
+      return { n: 'if', c, entao, senao, tok: t };
+    }
+    if (eh('while')) { prox(); espera('('); const c = expressao(); espera(')'); return { n: 'while', c, corpo: comando(), tok: t }; }
+    if (eh('do')) {
+      prox(); const corpo = comando(); espera('while'); espera('('); const c = expressao(); espera(')'); espera(';');
+      return { n: 'do', c, corpo, tok: t };
+    }
+    if (eh('for')) {
+      prox(); espera('(');
+      let ini = null;
+      if (comecaTipo()) ini = declaracaoLocal();
+      else { if (!eh(';')) ini = { n: 'expr', e: expressao(), tok: ver() }; espera(';'); }
+      const c = eh(';') ? null : expressao(); espera(';');
+      const passo = eh(')') ? null : expressao(); espera(')');
+      return { n: 'for', ini, c, passo, corpo: comando(), tok: t };
+    }
+    if (eh('switch')) { prox(); espera('('); const c = expressao(); espera(')'); return { n: 'switch', c, corpo: comando(), tok: t }; }
+    if (eh('case')) { prox(); const e = condicional(); espera(':'); return { n: 'case', e, tok: t }; }
+    if (eh('default')) { prox(); espera(':'); return { n: 'default', tok: t }; }
+    if (eh('return')) { prox(); const e = eh(';') ? null : expressao(); espera(';'); return { n: 'return', e, tok: t }; }
+    if (eh('break')) { prox(); espera(';'); return { n: 'break', tok: t }; }
+    if (eh('continue')) { prox(); espera(';'); return { n: 'continue', tok: t }; }
+    if (eh('asm')) {
+      prox(); espera('(');
+      const s = ver(); if (s.k !== 'str') erro('asm espera um texto entre aspas: asm("LDA #1");', s);
+      prox(); espera(')'); espera(';');
+      return { n: 'asm', texto: s.v, tok: t };
+    }
+    const e = expressao();
+    espera(';');
+    return { n: 'expr', e, tok: t };
+  }
+
+  // ----------------------------------------------------------- programa
+  const externos = [];
+  while (ver().k !== 'eof') {
+    const t = ver();
+    if (eh(';')) { prox(); continue; }
+    if (!comecaTipo()) {
+      verificarSuportado(t);
+      erro(`Declaração esperada no nível global (tipo como int, char ou void), encontrado "${t.v}".`, t);
+    }
+    const e = especificadores();
+    if (e.defs.length) externos.push({ n: 'defs', defs: e.defs, tok: t });
+    if (eh(';') && (e.defs.length || e.tipo.k === 'struct')) { prox(); continue; }   // struct P { … };  struct P;  enum { … };
+    if (e.typedef) {
+      do registrarTypedef(e, declarador(e.tipo)); while (eh(',') && prox());
+      espera(';');
+      continue;
+    }
+    const d = declarador(e.tipo);
+    if (d.tipo.k === 'func') {
+      if (d.tipo.ret.k === 'struct') erro(`Função "${d.nome}" não pode retornar struct por valor; devolva um ponteiro ou preencha uma struct recebida por ponteiro.`, d.tok);
+      if (eh('{')) { externos.push({ n: 'funcao', nome: d.nome, tipo: d.tipo, corpo: bloco(), tok: d.tok }); continue; }
+      espera(';');
+      externos.push({ n: 'prototipo', nome: d.nome, tipo: d.tipo, tok: d.tok });
+      continue;
+    }
+    const decls = [];
+    let dd = d;
+    for (;;) {
+      let init = null;
+      if (eh('=')) { prox(); init = inicializador(); }
+      decls.push({ nome: dd.nome, tipo: dd.tipo, init, tok: dd.tok, constante: e.constante });
+      if (!eh(',')) break;
+      prox(); dd = declarador(e.tipo);
+    }
+    espera(';');
+    externos.push({ n: 'global', decls, tok: t });
+  }
+  return { n: 'programa', externos };
+}
+
+
+// ===== src/compiler/sema.js =====
+// =============================================================================
+// Wakatta C — Análise semântica (AST → AST anotada)
+// Desenvolvido por Prof. Dr. Eduardo Wenzel Brião.
+//
+// Etapa 3 do pipeline:
+//  • resolve nomes (escopos global, de função e de bloco);
+//  • calcula o tipo de cada expressão (promoção para int, aritmética de ponteiros);
+//  • avalia expressões constantes (dobra de constantes);
+//  • calcula o leiaute das structs (deslocamento de cada campo, sem alinhamento);
+//  • registra as constantes de enum e os rótulos case/default de cada switch;
+//  • verifica l-values, const, número de argumentos, break/continue fora de laço;
+//  • organiza o quadro de pilha de cada função (parâmetros e variáveis locais).
+// =============================================================================
+
+
+/** Tipo do valor (vetor decai para ponteiro). */
+const decai = (t) => t.k === 'array' ? ptr(t.of) : t;
+const promover = (t) => (t.k === 'char') ? T.int : t;
+
+function analisarSemantica(ast) {
+  const globais = new Map();       // nome → símbolo
+  const ordemGlobais = [];         // variáveis globais (inclui estáticos locais)
+  const funcoes = new Map();       // nome → símbolo de função
+  const strings = [];              // literais de texto
+  const erro = (msg, tok) => { throw new ErroC(msg, tok); };
+
+  // --------------------------------------------------------------- constantes
+  function avaliarConst(e) { anotar(e, null); return e.const; }
+  function exigirConst(e, oque) {
+    const v = avaliarConst(e);
+    if (v === undefined) erro(`${oque} precisa ser uma constante.`, e.tok);
+    return v;
+  }
+  function resolverDims(t, tok) {
+    if (t.k === 'array') {
+      resolverDims(t.of, tok);
+      if (t.n !== null && typeof t.n === 'object') {
+        const v = exigirConst(t.n, 'O tamanho do vetor');
+        if (v <= 0) erro('O tamanho do vetor deve ser positivo.', t.tokN || tok);
+        t.n = v;
+      }
+    }
+    return t;
+  }
+
+  // --------------------------------------------------------------- struct e enum
+  /** Garante que t (ou o elemento do vetor t) não é uma struct só declarada. */
+  function exigirCompleto(t, tok, oque = 'Esta operação') {
+    let b = t;
+    while (b.k === 'array') b = b.of;
+    if (b.k === 'struct' && b.tam === undefined)
+      erro(`${oque} exige a struct ${b.tag} completa, mas ela só foi declarada (falta "struct ${b.tag} { … };" antes deste ponto).`, tok);
+  }
+  function completarStruct(st) {
+    let off = 0;
+    const nomes = new Set();
+    st.campos = [];
+    for (const c of st.def.campos) {
+      if (nomes.has(c.nome)) erro(`Campo "${c.nome}" repetido na struct ${st.tag}.`, c.tok);
+      nomes.add(c.nome);
+      if (c.tipo.k === 'void') erro(`Campo "${c.nome}" não pode ser void.`, c.tok);
+      if (c.tipo === st || (c.tipo.k === 'array' && c.tipo.of === st))
+        erro(`A struct ${st.tag} não pode conter a si mesma; use um ponteiro (struct ${st.tag} *${c.nome}).`, c.tok);
+      resolverDims(c.tipo, c.tok);
+      exigirCompleto(c.tipo, c.tok, `O campo "${c.nome}"`);
+      for (let t = c.tipo; t.k === 'array'; t = t.of) if (t.n === null) erro(`O campo vetor "${c.nome}" precisa de tamanho.`, c.tok);
+      st.campos.push({ nome: c.nome, tipo: c.tipo, off });
+      off += tamanho(c.tipo);
+    }
+    if (off > 256) erro(`A struct ${st.tag} tem ${off} bytes; o limite é 256 bytes por struct.`, st.def.tok);
+    st.tam = off;
+  }
+  /** Processa definições de struct e enum na ordem em que aparecem (escopo: Map local ou null = global). */
+  function processarDefs(defs, escopo) {
+    for (const d of defs || []) {
+      if (d.n === 'structdef') { if (d.tipo.tam === undefined) completarStruct(d.tipo); continue; }
+      let v = -1;
+      for (const it of d.itens) {
+        v = it.e ? exigirConst(it.e, `O valor de "${it.nome}"`) : (v + 1) & 0xFFFF;
+        const sim = { cls: 'enumconst', nome: it.nome, t: T.int, valor: v & 0xFFFF, tok: it.tok };
+        if (escopo) {
+          if (escopo.has(it.nome)) erro(`"${it.nome}" já foi declarado neste bloco.`, it.tok);
+          escopo.set(it.nome, sim);
+        } else {
+          if (globais.has(it.nome) || funcoes.has(it.nome)) erro(`"${it.nome}" já foi declarado.`, it.tok);
+          globais.set(it.nome, sim);
+        }
+      }
+    }
+  }
+  /** Anota um inicializador conforme o tipo de destino (vetores e structs aceitam chaves aninhadas). */
+  function anotarInit(t, init, tok) {
+    if (init.n === 'lista') {
+      if (t.k === 'array') {
+        if (t.n !== null && init.itens.length > t.n) erro(`Itens demais no inicializador (${init.itens.length} > ${t.n}).`, init.tok);
+        init.itens.forEach(i => anotarInit(t.of, i, tok));
+      } else if (t.k === 'struct') {
+        exigirCompleto(t, tok, 'O inicializador');
+        if (init.itens.length > t.campos.length) erro(`Itens demais no inicializador da struct ${t.tag} (${init.itens.length} > ${t.campos.length} campos).`, init.tok);
+        init.itens.forEach((i, k) => anotarInit(t.campos[k].tipo, i, tok));
+      } else erro('Chaves { } só inicializam vetores e structs.', init.tok);
+      return;
+    }
+    if (init.n === 'str' && t.k === 'array' && t.of.k === 'char') return;
+    if (t.k === 'array' || t.k === 'struct') erro(`Inicializador de ${nomeTipo(t)} precisa de chaves { } (uma chave para cada vetor ou struct interna).`, init.tok || tok);
+    anotar(init, null);
+  }
+
+  // --------------------------------------------------------------- declarações globais
+  function declararFuncao(f) {
+    const ant = funcoes.get(f.nome) || (globais.has(f.nome) ? erro(`"${f.nome}" já foi declarado como variável.`, f.tok) : null);
+    if (ant) {
+      if (ant.t.params.length !== f.tipo.params.length) erro(`Declaração de "${f.nome}" incompatível com a anterior (número de parâmetros).`, f.tok);
+      if (f.n === 'funcao') { if (ant.def) erro(`Função "${f.nome}" definida duas vezes.`, f.tok); ant.def = f; ant.t = f.tipo; }
+      return ant;
+    }
+    const s = { cls: 'func', nome: f.nome, t: f.tipo, label: '_' + f.nome, def: f.n === 'funcao' ? f : null, tok: f.tok };
+    funcoes.set(f.nome, s);
+    return s;
+  }
+  function declararGlobal(d, label = '_' + d.nome) {
+    if (globais.has(d.nome) || funcoes.has(d.nome)) erro(`"${d.nome}" já foi declarado.`, d.tok);
+    if (d.tipo.k === 'void') erro(`Variável "${d.nome}" não pode ser void.`, d.tok);
+    resolverDims(d.tipo, d.tok);
+    exigirCompleto(d.tipo, d.tok, `A variável "${d.nome}"`);
+    const s = { cls: 'global', nome: d.nome, t: d.tipo, label, constante: d.constante, init: d.init, tok: d.tok };
+    inferirTamanho(s);
+    globais.set(d.nome, s);
+    ordemGlobais.push(s);
+    return s;
+  }
+  function inferirTamanho(s) {
+    if (s.t.k === 'array' && s.t.n === null) {
+      if (!s.init) erro(`O vetor "${s.nome}" precisa de tamanho ou inicializador.`, s.tok);
+      if (s.init.n === 'str') s.t.n = s.init.v.length + 1;
+      else if (s.init.n === 'lista') s.t.n = s.init.itens.length;
+      else erro(`Inicializador inválido para o vetor "${s.nome}".`, s.tok);
+    }
+  }
+
+  let fn = null;            // função em análise
+  let escopos = [];         // pilha de Map nome → símbolo
+  let alvos = [];           // laços e switches abertos: {tipo: 'laco'|'switch', no}
+  const dentroDeLaco = () => alvos.some(a => a.tipo === 'laco');
+
+  const procurar = (nome) => {
+    for (let i = escopos.length - 1; i >= 0; i--) if (escopos[i].has(nome)) return escopos[i].get(nome);
+    return globais.get(nome) || funcoes.get(nome);
+  };
+
+  for (const x of ast.externos) {
+    if (x.n === 'defs') processarDefs(x.defs, null);
+    else if (x.n === 'funcao' || x.n === 'prototipo') declararFuncao(x);
+    else for (const d of x.decls) declararGlobal(d);
+  }
+
+  // --------------------------------------------------------------- funções
+  for (const s of funcoes.values()) {
+    if (!s.def) continue;
+    const f = s.def;
+    fn = { sim: s, nome: s.nome, params: [], locais: 0, temChamadas: false };
+    s.info = fn;
+    escopos = [new Map()]; alvos = [];
+    f.tipo.params.forEach((p, i) => {
+      if (!p.nome) erro('Parâmetro sem nome na definição da função.', p.tok);
+      if (escopos[0].has(p.nome)) erro(`Parâmetro "${p.nome}" repetido.`, p.tok);
+      const ps = { cls: 'param', nome: p.nome, t: p.tipo, off: 2 * i };
+      escopos[0].set(p.nome, ps); fn.params.push(ps);
+    });
+    comando(f.corpo, true);
+    escopos = [];
+  }
+
+  function comando(c, corpoFuncao = false) {
+    switch (c.n) {
+      case 'bloco':
+        if (!corpoFuncao) escopos.push(new Map());
+        else escopos.push(new Map());
+        for (const x of c.corpo) comando(x);
+        escopos.pop();
+        break;
+      case 'decl':
+        processarDefs(c.defs, escopos[escopos.length - 1]);
+        for (const d of c.decls) declararLocal(d, c);
+        break;
+      case 'expr': anotar(c.e, fn); break;
+      case 'if': cond(c.c); comando(c.entao); if (c.senao) comando(c.senao); break;
+      case 'while': case 'do': cond(c.c); alvos.push({ tipo: 'laco' }); comando(c.corpo); alvos.pop(); break;
+      case 'for':
+        escopos.push(new Map());
+        if (c.ini) comando(c.ini);
+        if (c.c) cond(c.c);
+        if (c.passo) anotar(c.passo, fn);
+        alvos.push({ tipo: 'laco' }); comando(c.corpo); alvos.pop();
+        escopos.pop();
+        break;
+      case 'return': {
+        const ret = fn.sim.t.ret;
+        if (c.e) {
+          if (ret.k === 'void') erro(`A função "${fn.nome}" é void e não pode retornar valor.`, c.tok);
+          anotar(c.e, fn);
+          verificarAtribuivel(ret, c.e, c.tok);
+        } else if (ret.k !== 'void') erro(`A função "${fn.nome}" deve retornar um valor (${nomeTipo(ret)}).`, c.tok);
+        break;
+      }
+      case 'switch': {
+        anotar(c.c, fn);
+        const t = decai(c.c.t);
+        if (!ehInteiro(t)) erro(`switch exige expressão inteira (int ou char), mas recebeu ${nomeTipo(t)}.`, c.c.tok || c.tok);
+        c.casos = []; c.padrao = null;
+        alvos.push({ tipo: 'switch', no: c }); comando(c.corpo); alvos.pop();
+        break;
+      }
+      case 'case': case 'default': {
+        let sw = null;
+        for (let i = alvos.length - 1; i >= 0; i--) if (alvos[i].tipo === 'switch') { sw = alvos[i].no; break; }
+        if (!sw) erro(`${c.n} fora de um switch.`, c.tok);
+        if (c.n === 'default') {
+          if (sw.padrao) erro('switch com dois rótulos default.', c.tok);
+          sw.padrao = c;
+        } else {
+          c.valor = exigirConst(c.e, 'O valor do case');
+          const rep = sw.casos.find(k => k.valor === c.valor);
+          if (rep) erro(`case ${c.valor << 16 >> 16} repetido (já usado na linha ${rep.tok.linha}).`, c.tok);
+          sw.casos.push(c);
+        }
+        break;
+      }
+      case 'break':
+        if (!alvos.length) erro('break fora de um laço ou switch.', c.tok);
+        break;
+      case 'continue':
+        if (!dentroDeLaco()) erro('continue fora de um laço.', c.tok);
+        break;
+      case 'asm': case 'vazio': break;
+      default: erro(`Comando desconhecido (${c.n}).`, c.tok);
+    }
+  }
+  function cond(e) {
+    anotar(e, fn);
+    const t = decai(e.t);
+    if (!ehInteiro(t) && t.k !== 'ptr') erro('Condição deve ser inteira ou ponteiro.', e.tok);
+  }
+
+  function declararLocal(d, c) {
+    const esc = escopos[escopos.length - 1];
+    if (esc.has(d.nome)) erro(`"${d.nome}" já foi declarado neste bloco.`, d.tok);
+    if (d.tipo.k === 'void') erro(`Variável "${d.nome}" não pode ser void.`, d.tok);
+    resolverDims(d.tipo, d.tok);
+    exigirCompleto(d.tipo, d.tok, `A variável "${d.nome}"`);
+    if (d.tipo.k === 'array' || d.estatico) {
+      // vetores locais e variáveis static ficam em memória estática (ver documentação)
+      if (d.tipo.k === 'array' && d.init && !d.estatico)
+        erro(`Vetor local "${d.nome}" com inicializador não é suportado: declare-o global, use "static" ou preencha com um laço.`, d.tok);
+      const s = { cls: 'global', nome: d.nome, t: d.tipo, label: `_${fn.nome}__${d.nome}_${ordemGlobais.length}`, constante: d.constante, init: d.init, tok: d.tok, local: true };
+      inferirTamanho(s);
+      if (d.init) anotarInit(d.tipo, d.init, d.tok);
+      ordemGlobais.push(s);
+      esc.set(d.nome, s);
+      d.sim = s; d.estaticoInit = true;
+      return;
+    }
+    const s = { cls: 'local', nome: d.nome, t: d.tipo, off: fn.locais, constante: d.constante };
+    fn.locais += tamanho(d.tipo);
+    if (fn.locais > 200) erro('Variáveis locais demais para a pilha de 256 bytes (máx. ~200 bytes por função).', d.tok);
+    if (d.init) {
+      if (d.tipo.k === 'struct') erro(`struct local "${d.nome}" com inicializador não é suportada: use "static" ou atribua campo a campo.`, d.tok);
+      if (d.init.n === 'lista') erro('Inicializador com chaves só é permitido para vetores e structs.', d.tok);
+      anotar(d.init, fn);
+      verificarAtribuivel(d.tipo, d.init, d.tok);
+    }
+    esc.set(d.nome, s);
+    d.sim = s;
+  }
+
+  function verificarAtribuivel(destino, e, tok) {
+    const o = decai(e.t);
+    if (destino.k === 'array') erro('Não é possível atribuir a um vetor inteiro.', tok);
+    if (destino.k === 'struct' || o.k === 'struct')
+      erro('Uma struct inteira só pode ser copiada com "a = b" (mesmo tipo); para passar ou devolver structs use ponteiros (&s, struct P *p).', tok);
+    if (o.k === 'void') erro('Expressão void não tem valor.', tok);
+    if (ehInteiro(destino) && o.k === 'ptr' && e.const === undefined)
+      erro(`Atribuição de ponteiro (${nomeTipo(o)}) a inteiro (${nomeTipo(destino)}) exige conversão explícita.`, tok);
+  }
+
+  // --------------------------------------------------------------- expressões
+  function ehLvalue(e) {
+    return (e.n === 'id' && e.sim && e.sim.cls !== 'func' && e.sim.cls !== 'enumconst') || (e.n === 'un' && e.op === '*') || e.n === 'idx' || e.n === 'campo';
+  }
+  function exigirLvalue(e, oque) {
+    if (!ehLvalue(e)) erro(`${oque}: o operando precisa ser uma variável, elemento de vetor, campo de struct ou *ponteiro.`, e.tok);
+    if (e.t.k === 'array') erro(`${oque}: vetores não podem ser modificados como um todo.`, e.tok);
+    let r = e;                                    // a.b.c, v[2].x … : a raiz é const?
+    while ((r.n === 'campo' && !r.seta) || (r.n === 'idx' && r.a.t.k === 'array')) r = r.a;
+    if (r.n === 'id' && r.sim.constante) erro(`"${r.nome}" é const e não pode ser modificado.`, e.tok);
+  }
+
+  /** Anota e com tipo (e.t), símbolo (e.sim) e valor constante (e.const). */
+  function anotar(e, f) {
+    switch (e.n) {
+      case 'num': e.t = e.v > 32767 ? T.uint : T.int; e.const = e.v & 0xFFFF; if (e.v > 0xFFFF) erro('Número maior que 65535 não cabe em 16 bits.', e.tok); break;
+      case 'str': e.t = ptr(T.char); e.label = `__str${strings.length}`; strings.push(e); break;
+      case 'id': {
+        const s = procurar(e.nome);
+        if (!s) erro(`"${e.nome}" não foi declarado.`, e.tok);
+        if (s.cls === 'func') erro(`"${e.nome}" é uma função; para chamá-la use ${e.nome}(…).`, e.tok);
+        if ((s.cls === 'local' || s.cls === 'param') && !f) erro(`"${e.nome}" não é constante.`, e.tok);
+        e.sim = s; e.t = s.t;
+        if (s.cls === 'enumconst') e.const = s.valor;
+        break;
+      }
+      case 'un': {
+        anotar(e.e, f);
+        const t = decai(e.e.t);
+        if (e.op === '*') {
+          if (t.k !== 'ptr') erro(`Operador * exige ponteiro, mas o operando é ${nomeTipo(t)}.`, e.tok);
+          if (t.to.k === 'void') erro('Não é possível acessar o conteúdo de um ponteiro void*.', e.tok);
+          e.t = t.to;
+        } else if (e.op === '&') {
+          if (!ehLvalue(e.e)) erro('Operador & exige uma variável ou elemento de vetor.', e.tok);
+          e.t = e.e.t.k === 'array' ? ptr(e.e.t.of) : ptr(e.e.t);
+          if (e.e.n === 'id' && e.e.sim.cls === 'global') e.addrLabel = e.e.sim.label;
+        } else {
+          if (!ehInteiro(t) && !(e.op === '!' && t.k === 'ptr')) erro(`Operador ${e.op} exige operando inteiro.`, e.tok);
+          e.t = e.op === '!' ? T.int : promover(t);
+          const v = e.e.const;
+          if (v !== undefined) e.const = (e.op === '-' ? -v : e.op === '~' ? ~v : e.op === '!' ? (v ? 0 : 1) : v) & 0xFFFF;
+        }
+        break;
+      }
+      case 'bin': {
+        anotar(e.a, f); anotar(e.b, f);
+        const ta = decai(e.a.t), tb = decai(e.b.t), op = e.op;
+        if (ta.k === 'void' || tb.k === 'void') erro('Expressão void não tem valor.', e.tok);
+        if (ta.k === 'struct' || tb.k === 'struct') erro(`Operador ${op} não se aplica a struct; use os campos (s.x).`, e.tok);
+        if (op === '&&' || op === '||') { e.t = T.int; }
+        else if (['==', '!=', '<', '>', '<=', '>='].includes(op)) {
+          e.t = T.int;
+          e.uns = ta.k === 'ptr' || tb.k === 'ptr' || (ta.k === 'int' && ta.uns) || (tb.k === 'int' && tb.uns);
+        } else if (op === '+' || op === '-') {
+          if (ta.k === 'ptr' && tb.k === 'ptr') {
+            if (op === '+') erro('Não é possível somar dois ponteiros.', e.tok);
+            e.t = T.int; e.difPtr = tamanho(ta.to);
+          } else if (ta.k === 'ptr' || tb.k === 'ptr') {
+            if (tb.k === 'ptr' && op === '-') erro('Inteiro − ponteiro não é válido.', e.tok);
+            if (tb.k === 'ptr') { const x = e.a; e.a = e.b; e.b = x; }   // normaliza: ponteiro à esquerda
+            const tp = decai(e.a.t);
+            if (tp.to.k === 'void') erro('Aritmética com void* não é permitida.', e.tok);
+            e.t = tp; e.escala = tamanho(tp.to);
+          } else e.t = tipoAritmetico(ta, tb);
+        } else {
+          if (!ehInteiro(ta) || !ehInteiro(tb)) erro(`Operador ${op} exige operandos inteiros.`, e.tok);
+          e.t = (op === '<<' || op === '>>') ? promover(ta) : tipoAritmetico(ta, tb);
+        }
+        dobrar(e);
+        break;
+      }
+      case 'atr': {
+        anotar(e.a, f); anotar(e.b, f);
+        exigirLvalue(e.a, 'Atribuição');
+        if (e.a.t.k === 'struct') {
+          // cópia de struct inteira: a = b, do mesmo tipo, com b endereçável
+          if (e.op !== '=') erro(`Operador ${e.op} não se aplica a struct.`, e.tok);
+          if (e.b.t !== e.a.t) erro(`Cópia de struct exige o mesmo tipo dos dois lados (${nomeTipo(e.a.t)} = ${nomeTipo(decai(e.b.t))}).`, e.tok);
+          if (!ehLvalue(e.b)) erro('Cópia de struct: o lado direito precisa ser uma variável, elemento ou campo (não uma expressão).', e.tok);
+          e.t = e.a.t; e.copia = tamanho(e.a.t);
+          break;
+        }
+        verificarAtribuivel(e.a.t, e.b, e.tok);
+        if (e.op !== '=' && e.a.t.k === 'ptr' && !['+=', '-='].includes(e.op)) erro(`Operador ${e.op} não se aplica a ponteiros.`, e.tok);
+        e.t = e.a.t;
+        break;
+      }
+      case 'cond': {
+        anotar(e.c, f); anotar(e.a, f); anotar(e.b, f);
+        const ta = decai(e.a.t), tb = decai(e.b.t);
+        if (ta.k === 'struct' || tb.k === 'struct') erro('O operador ?: não aceita structs; use ponteiros (cond ? &a : &b).', e.tok);
+        e.t = ta.k === 'ptr' ? ta : tb.k === 'ptr' ? tb : tipoAritmetico(ta, tb);
+        if (e.c.const !== undefined && e.a.const !== undefined && e.b.const !== undefined) e.const = e.c.const ? e.a.const : e.b.const;
+        break;
+      }
+      case 'chamada': {
+        const s = funcoes.get(e.nome);
+        if (!s) erro(globais.has(e.nome) ? `"${e.nome}" é uma variável, não uma função.` : `Função "${e.nome}" não declarada. Faltou #include <wakatta.h> ou um protótipo?`, e.tok);
+        if (!f) erro('Chamada de função não é constante.', e.tok);
+        const ps = s.t.params;
+        if (e.args.length !== ps.length) erro(`${e.nome} espera ${ps.length} argumento(s), mas recebeu ${e.args.length}.`, e.tok);
+        e.args.forEach((a, i) => { anotar(a, f); verificarAtribuivel(ps[i].tipo, a, a.tok); });
+        e.sim = s; e.t = s.t.ret;
+        f.temChamadas = true;
+        break;
+      }
+      case 'idx': {
+        // a[i]  ≡  *(a + i)
+        anotar(e.a, f); anotar(e.i, f);
+        let ta = decai(e.a.t), ti = decai(e.i.t);
+        if (ti.k === 'ptr' && ehInteiro(ta)) { const x = e.a; e.a = e.i; e.i = x; ta = ti; ti = decai(e.i.t); }
+        if (ta.k !== 'ptr') erro('Indexação [] exige vetor ou ponteiro.', e.tok);
+        if (!ehInteiro(ti)) erro('O índice deve ser inteiro.', e.i.tok);
+        if (ta.to.k === 'void') erro('Não é possível indexar void*.', e.tok);
+        exigirCompleto(ta.to, e.tok, 'A indexação');
+        e.t = alvoDe(e.a.t) || ta.to;
+        e.t = ta.to;
+        e.escala = tamanho(ta.to);
+        break;
+      }
+      case 'pre': case 'pos': {
+        anotar(e.e, f);
+        exigirLvalue(e.e, e.op === '++' ? 'Incremento' : 'Decremento');
+        e.t = e.e.t;
+        if (e.t.k === 'struct') erro(`${e.op} não se aplica a struct.`, e.tok);
+        if (e.t.k === 'ptr') exigirCompleto(e.t.to, e.tok, `${e.op} em ponteiro`);
+        if (e.t.k === 'ptr' && e.t.to.k === 'void') erro('++/-- em void* não é permitido.', e.tok);
+        break;
+      }
+      case 'cast': {
+        anotar(e.e, f);
+        resolverDims(e.t, e.tok);
+        if (e.t.k === 'array') erro('Conversão para vetor não é permitida.', e.tok);
+        if (e.t.k === 'struct' || decai(e.e.t).k === 'struct') erro('Conversão de/para struct não é permitida (converta ponteiros: (struct P*)p).', e.tok);
+        if (e.e.const !== undefined && e.t.k !== 'void') e.const = e.t.k === 'char' ? e.e.const & 0xFF : e.e.const;
+        break;
+      }
+      case 'sizeof': resolverDims(e.t, e.tok); exigirCompleto(e.t, e.tok, 'sizeof'); e.const = tamanho(e.t); e.t = T.uint; break;
+      case 'sizeofe': anotar(e.e, f); exigirCompleto(e.e.t, e.tok, 'sizeof'); e.const = tamanho(e.e.t); e.t = T.uint; break;
+      case 'campo': {
+        anotar(e.a, f);
+        let st;
+        if (e.seta) {
+          const ta = decai(e.a.t);
+          if (ta.k !== 'ptr' || ta.to.k !== 'struct')
+            erro(ta.k === 'struct' ? `"->" exige ponteiro para struct; para uma variável struct use "." (${e.a.nome || 's'}.${e.nome}).` : `"->" exige ponteiro para struct, mas o operando é ${nomeTipo(ta)}.`, e.tok);
+          st = ta.to;
+        } else {
+          if (e.a.t.k !== 'struct') {
+            const ta = decai(e.a.t);
+            erro(ta.k === 'ptr' && ta.to.k === 'struct' ? `"." exige uma struct, mas o operando é um ponteiro; use "->" (${e.a.nome || 'p'}->${e.nome}).` : `"." exige uma struct, mas o operando é ${nomeTipo(ta)}.`, e.tok);
+          }
+          st = e.a.t;
+        }
+        exigirCompleto(st, e.tok, `O acesso ao campo "${e.nome}"`);
+        const c = st.campos.find(k => k.nome === e.nome);
+        if (!c) erro(`A struct ${st.tag} não tem o campo "${e.nome}" (campos: ${st.campos.map(k => k.nome).join(', ')}).`, e.tok);
+        e.t = c.tipo; e.off = c.off;
+        break;
+      }
+      case 'lista': erro('Lista entre chaves só é permitida em inicializadores de vetor.', e.tok); break;
+      default: erro(`Expressão desconhecida (${e.n}).`, e.tok);
+    }
+    return e;
+  }
+  function tipoAritmetico(a, b) {
+    const pa = promover(a), pb = promover(b);
+    return (pa.uns && pa.k === 'int') || (pb.uns && pb.k === 'int') ? T.uint : T.int;
+  }
+  /** Dobra de constantes em operações binárias. */
+  function dobrar(e) {
+    const a = e.a.const, b = e.b.const;
+    if (a === undefined || b === undefined || e.escala || e.difPtr) return;
+    const sa = (e.t.uns || e.uns) ? a : (a << 16 >> 16), sb = (e.t.uns || e.uns) ? b : (b << 16 >> 16);
+    let v;
+    switch (e.op) {
+      case '+': v = sa + sb; break; case '-': v = sa - sb; break; case '*': v = sa * sb; break;
+      case '/': if (!sb) erro('Divisão por zero em expressão constante.', e.tok); v = Math.trunc(sa / sb); break;
+      case '%': if (!sb) erro('Divisão por zero em expressão constante.', e.tok); v = sa % sb; break;
+      case '&': v = a & b; break; case '|': v = a | b; break; case '^': v = a ^ b; break;
+      case '<<': v = a << b; break; case '>>': v = e.t.uns ? a >>> b : sa >> b; break;
+      case '==': v = +(a === b); break; case '!=': v = +(a !== b); break;
+      case '<': v = +(sa < sb); break; case '>': v = +(sa > sb); break;
+      case '<=': v = +(sa <= sb); break; case '>=': v = +(sa >= sb); break;
+      case '&&': v = +(a && b); break; case '||': v = +(a || b); break;
+      default: return;
+    }
+    e.const = v & 0xFFFF;
+  }
+
+  // inicializadores globais
+  for (const s of ordemGlobais) {
+    if (!s.init || s.local) continue;
+    anotarInit(s.t, s.init, s.tok);
+  }
+
+  const main = funcoes.get('main');
+  if (!main || !main.def) erro('O programa precisa de uma função main().', { linha: 1, coluna: 1 });
+
+  return { globais: ordemGlobais, funcoes, strings };
+}
+
+
+// ===== src/compiler/codegen.js =====
+// =============================================================================
+// Wakatta C — Gerador de código (AST anotada → Wakatta Assembly)
+// Desenvolvido por Prof. Dr. Eduardo Wenzel Brião.
+//
+// Etapa 4 do pipeline. Convenções (documentadas em docs/15-wakatta-c):
+//  • valor de expressão em A (byte baixo) e X (byte alto); char tem X = 0;
+//  • temporários empilhados na pilha de hardware (PHX, PHA);
+//  • argumentos empilhados da direita para a esquerda, 2 bytes cada;
+//    quem chama remove os argumentos depois do JSR;
+//  • variáveis locais e parâmetros acessados pelo modo relativo à pilha (n,S);
+//  • retorno em A/X; Y e a página zero $00–$1F são temporários do runtime;
+//  • campos de struct: endereço da struct + deslocamento do campo; quando a
+//    struct é global (ou local) o endereço é fixo e o acesso é direto;
+//  • switch: cadeia de comparações seguida de saltos para os rótulos case.
+// =============================================================================
+
+
+
+const h4 = (v) => '$' + (v & 0xFFFF).toString(16).toUpperCase().padStart(4, '0');
+const lo = (v) => '#$' + (v & 0xFF).toString(16).toUpperCase().padStart(2, '0');
+const hi = (v) => '#$' + ((v >> 8) & 0xFF).toString(16).toUpperCase().padStart(2, '0');
+const eh8 = (t) => t.k === 'char';
+const RAM_INICIO = 0x0300, RAM_FIM = 0x5FFF;
+
+function gerarCodigo(sem, opcoes = {}) {
+  const linhas = [];
+  const usados = new Set();        // ajudantes do runtime utilizados
+  let nRot = 0, profundidade = 0, fn = null, rotRet = '';
+  const lacos = [];                // {cont, fim}
+  const erro = (msg, tok) => { throw new ErroC(msg, tok); };
+  const emit = (s) => linhas.push('        ' + s);
+  const rotulo = (r) => linhas.push(r + ':');
+  const novo = (p = 'L') => `${p}${nRot++}`;
+  const comentario = (s) => linhas.push('; ' + s);
+
+  // ------------------------------------------------------------ pilha / variáveis
+  const offLocal = (s) => profundidade + 1 + s.off;
+  const offParam = (s) => profundidade + 1 + fn.locais + 2 + s.off;
+  const offDe = (s) => s.cls === 'local' ? offLocal(s) : offParam(s);
+  function empilhar() { emit('PHX'); emit('PHA'); profundidade += 2; }
+  function descartar(n) {
+    // remove n bytes da pilha preservando A e X
+    if (n <= 0) return;
+    if (n <= 4) for (let i = 0; i < n; i++) emit('PLY');
+    else { emit('STA __t0'); emit('STX __t1'); emit('TSX'); emit('TXA'); emit('CLC'); emit(`ADC #${n}`); emit('TAX'); emit('TXS'); emit('LDA __t0'); emit('LDX __t1'); }
+  }
+  function carregarConst(v) { emit(`LDA ${lo(v)}`); emit(`LDX ${hi(v)}`); }
+
+  function carregarVar(s, t) {
+    if (s.cls === 'global') {
+      if (t.k === 'array') { emit(`LDA #<${s.label}`); emit(`LDX #>${s.label}`); return; }
+      emit(`LDA ${s.label}`);
+      if (eh8(t)) emit('LDX #0'); else emit(`LDX ${s.label}+1`);
+      return;
+    }
+    const o = offDe(s);
+    if (eh8(t)) { emit(`LDA ${o},S`); emit('LDX #0'); }
+    else { emit(`LDA ${o + 1},S`); emit('TAX'); emit(`LDA ${o},S`); }
+  }
+  /** Grava A/X na variável; ao final A/X contém o valor gravado. */
+  function armazenarVar(s, t) {
+    if (s.cls === 'global') {
+      emit(`STA ${s.label}`);
+      if (eh8(t)) emit('LDX #0'); else emit(`STX ${s.label}+1`);
+      return;
+    }
+    const o = offDe(s);
+    emit(`STA ${o},S`);
+    if (eh8(t)) emit('LDX #0');
+    else { emit('TAY'); emit('TXA'); emit(`STA ${o + 1},S`); emit('TAX'); emit('TYA'); }
+  }
+  function enderecoVar(s) {
+    if (s.cls === 'global') { emit(`LDA #<${s.label}`); emit(`LDX #>${s.label}`); return; }
+    emit('TSX'); emit('TXA'); emit('CLC'); emit(`ADC #${offDe(s)}`); emit('LDX #$01');
+  }
+
+  // ------------------------------------------------------------ acesso indireto
+  /** Endereço em A/X (+ deslocamento k no registrador Y) → valor em A/X. */
+  function carregarIndireto(t, k = 0) {
+    emit('STA __ptr'); emit('STX __ptr+1');
+    if (eh8(t)) { emit(`LDY #${k}`); emit('LDA (__ptr),Y'); emit('LDX #0'); }
+    else { emit(`LDY #${k + 1}`); emit('LDA (__ptr),Y'); emit('TAX'); emit('DEY'); emit('LDA (__ptr),Y'); }
+  }
+  /** Endereço no topo da pilha (2 bytes, + deslocamento k), valor em A/X → grava e mantém o valor em A/X. */
+  function gravarIndiretoPilha(t, k = 0) {
+    emit('STA __t2'); emit('STX __t3');
+    emit('PLA'); emit('STA __ptr'); emit('PLA'); emit('STA __ptr+1'); profundidade -= 2;
+    emit(`LDY #${k}`); emit('LDA __t2'); emit('STA (__ptr),Y');
+    if (eh8(t)) emit('LDX #0');
+    else { emit('INY'); emit('LDA __t3'); emit('STA (__ptr),Y'); emit('LDA __t2'); emit('LDX __t3'); }
+  }
+  /** A/X ← A/X + k (constante). */
+  function somarConst(k) {
+    if (k) { emit('CLC'); emit(`ADC ${lo(k)}`); emit('TAY'); emit('TXA'); emit(`ADC ${hi(k)}`); emit('TAX'); emit('TYA'); }
+  }
+
+  // ------------------------------------------------------------ endereços conhecidos na compilação
+  /**
+   * Localiza um l-value cujo endereço não depende de cálculo em tempo de execução:
+   *  {fixo: 'rótulo+k'}  — global, campo de global, elemento de índice constante;
+   *  {sim, k}            — variável local na pilha (acesso n,S), inclusive campos.
+   * Retorna null quando é preciso calcular o endereço.
+   */
+  function localizar(e) {
+    if (e.n === 'id') {
+      if (e.sim.cls === 'global') return { label: e.sim.label, k: 0 };
+      if (e.sim.cls === 'local') return { sim: e.sim, k: 0 };
+      return null;
+    }
+    if (e.n === 'campo' && !e.seta) { const r = localizar(e.a); return r && { ...r, k: r.k + e.off }; }
+    if (e.n === 'idx' && e.a.t.k === 'array' && e.i.const !== undefined) {
+      const r = localizar(e.a); return r && { ...r, k: r.k + (e.i.const << 16 >> 16) * e.escala };
+    }
+    return null;
+  }
+  const textoFixo = (r, d = 0) => r.k + d ? `${r.label}+${r.k + d}` : r.label;
+  function carregarDe(r, t) {
+    if (r.label) {
+      emit(`LDA ${textoFixo(r)}`);
+      if (eh8(t)) emit('LDX #0'); else emit(`LDX ${textoFixo(r, 1)}`);
+      return;
+    }
+    const o = offDe(r.sim) + r.k;
+    if (eh8(t)) { emit(`LDA ${o},S`); emit('LDX #0'); }
+    else { emit(`LDA ${o + 1},S`); emit('TAX'); emit(`LDA ${o},S`); }
+  }
+  function armazenarEm(r, t) {
+    if (r.label) {
+      emit(`STA ${textoFixo(r)}`);
+      if (eh8(t)) emit('LDX #0'); else emit(`STX ${textoFixo(r, 1)}`);
+      return;
+    }
+    const o = offDe(r.sim) + r.k;
+    emit(`STA ${o},S`);
+    if (eh8(t)) emit('LDX #0');
+    else { emit('TAY'); emit('TXA'); emit(`STA ${o + 1},S`); emit('TAX'); emit('TYA'); }
+  }
+  /**
+   * Gera o endereço "base" de um l-value em A/X e devolve um deslocamento k
+   * a somar depois (usado no modo (__ptr),Y: p->x lê com LDY #deslocamento).
+   */
+  function genEnderecoBase(e, tam) {
+    if (e.n === 'campo') {
+      let k;
+      if (e.seta) { gen(e.a); k = e.off; }
+      else k = genEnderecoBase(e.a, tam) + e.off;
+      if (k + tam - 1 <= 255) return k;
+      somarConst(k); return 0;
+    }
+    genEndereco(e); return 0;
+  }
+
+  /** Vetor global pequeno indexado: acesso rápido com o modo absoluto,Y. */
+  function vetorRapido(e) {
+    // e: nó idx com base id de vetor global, sem precisar de mais de 256 bytes
+    if (e.n !== 'idx' || e.a.n !== 'id' || e.a.sim.cls !== 'global' || e.a.t.k !== 'array') return null;
+    const s = e.a.sim, esc = tamanho(e.a.t.of);
+    if (esc > 2 || !ehInteiro(e.t)) return null;
+    if (e.i.const !== undefined) return { s, esc, k: (e.i.const << 16 >> 16) * esc };
+    if (e.a.t.n * esc > 256) return null;
+    return { s, esc, i: e.i };
+  }
+
+  // ------------------------------------------------------------ expressões
+  /** Gera e e deixa o valor em A/X. */
+  function gen(e) {
+    if (e.const !== undefined && e.n !== 'str') { carregarConst(e.const); return; }
+    // vetor dentro de vetor (m[i]) ou de struct (s.nome): o "valor" é o endereço
+    if (e.t && e.t.k === 'array' && (e.n === 'idx' || e.n === 'campo')) { genEndereco(e); return; }
+    switch (e.n) {
+      case 'str': emit(`LDA #<${e.label}`); emit(`LDX #>${e.label}`); return;
+      case 'id': carregarVar(e.sim, e.t); return;
+      case 'un': return genUnaria(e);
+      case 'bin': return genBinaria(e);
+      case 'atr': return genAtribuicao(e);
+      case 'cond': {
+        const lb = novo(), lf = novo();
+        genCond(e.c, lb, false);
+        gen(e.a); converter(e.a.t, e.t);
+        emit(`JMP ${lf}`); rotulo(lb);
+        gen(e.b); converter(e.b.t, e.t);
+        rotulo(lf); return;
+      }
+      case 'chamada': return genChamada(e);
+      case 'idx': {
+        const r = vetorRapido(e);
+        if (r) {
+          if (r.k !== undefined) {
+            emit(`LDA ${r.s.label}+${r.k}`);
+            if (r.esc === 1) emit('LDX #0'); else emit(`LDX ${r.s.label}+${r.k + 1}`);
+            return;
+          }
+          gen(r.i);
+          if (r.esc === 2) emit('ASL A');
+          emit('TAY');
+          if (r.esc === 1) { emit(`LDA ${r.s.label},Y`); emit('LDX #0'); }
+          else { emit(`LDX ${r.s.label}+1,Y`); emit(`LDA ${r.s.label},Y`); }
+          return;
+        }
+        const loc = localizar(e);
+        if (loc) { carregarDe(loc, e.t); return; }
+        genEnderecoIdx(e);
+        carregarIndireto(e.t);
+        return;
+      }
+      case 'campo': {
+        const loc = localizar(e);
+        if (loc) { carregarDe(loc, e.t); return; }
+        const k = genEnderecoBase(e, tamanho(e.t));
+        carregarIndireto(e.t, k);
+        return;
+      }
+      case 'pre': case 'pos': return genIncDec(e, false);
+      case 'cast': gen(e.e); converter(e.e.t, e.t); return;
+      case 'sizeof': case 'sizeofe': carregarConst(e.const); return;
+    }
+    erro(`Expressão não suportada pelo gerador (${e.n}).`, e.tok);
+  }
+  function converter(de, para) {
+    if (para.k === 'char' && !eh8(de)) emit('LDX #0');
+  }
+
+  function genEnderecoIdx(e) {
+    // endereço de a[i] = a + i*escala
+    gen(e.a);
+    if (e.i.const !== undefined) {
+      const k = (e.i.const << 16 >> 16) * e.escala;
+      if (k) { emit('CLC'); emit(`ADC ${lo(k)}`); emit('TAY'); emit('TXA'); emit(`ADC ${hi(k)}`); emit('TAX'); emit('TYA'); }
+      return;
+    }
+    empilhar();
+    gen(e.i);
+    escalar(e.escala);
+    emit('STA __t0'); emit('STX __t1');
+    emit('PLA'); emit('CLC'); emit('ADC __t0'); emit('TAY'); emit('PLA'); emit('ADC __t1'); emit('TAX'); emit('TYA');
+    profundidade -= 2;
+  }
+  function escalar(n) {
+    if (n === 1) return;
+    if (n === 2) { emit('STX __t1'); emit('ASL A'); emit('ROL __t1'); emit('LDX __t1'); return; }
+    empilhar(); carregarConst(n); chamarAjudante('__mul16');
+  }
+
+  /** Endereço de um l-value em A/X. */
+  function genEndereco(e) {
+    if (e.n === 'id') return enderecoVar(e.sim);
+    if (e.n === 'un' && e.op === '*') return gen(e.e);
+    if (e.n === 'idx') return genEnderecoIdx(e);
+    if (e.n === 'campo') {
+      const r = localizar(e);
+      if (r && r.label) { emit(`LDA #<(${textoFixo(r)})`); emit(`LDX #>(${textoFixo(r)})`); return; }
+      if (e.seta) { gen(e.a); somarConst(e.off); return; }
+      genEndereco(e.a); somarConst(e.off); return;
+    }
+    erro('Expressão não tem endereço.', e.tok);
+  }
+
+  function genUnaria(e) {
+    switch (e.op) {
+      case '*': {
+        if (e.e.const !== undefined) {             // acesso direto a endereço fixo (registradores de E/S)
+          emit(`LDA ${h4(e.e.const)}`);
+          if (eh8(e.t)) emit('LDX #0'); else emit(`LDX ${h4(e.e.const + 1)}`);
+          return;
+        }
+        gen(e.e); carregarIndireto(e.t); return;
+      }
+      case '&':
+        if (e.addrLabel) { emit(`LDA #<${e.addrLabel}`); emit(`LDX #>${e.addrLabel}`); return; }
+        return genEndereco(e.e);
+      case '-':
+        gen(e.e);
+        emit('EOR #$FF'); emit('CLC'); emit('ADC #1'); emit('TAY'); emit('TXA'); emit('EOR #$FF'); emit('ADC #0'); emit('TAX'); emit('TYA');
+        return;
+      case '~': gen(e.e); emit('EOR #$FF'); emit('TAY'); emit('TXA'); emit('EOR #$FF'); emit('TAX'); emit('TYA'); return;
+      case '+': gen(e.e); return;
+      case '!': return genBooleano(e);
+    }
+  }
+
+  function genBooleano(e) {
+    const lf = novo(), le = novo();
+    genCond(e, lf, false);
+    emit('LDA #1'); emit(`BRA ${le}`);
+    rotulo(lf); emit('LDA #0');
+    rotulo(le); emit('LDX #0');
+  }
+
+  const genEsq = (x) => (x.n === '__ax' ? undefined : gen(x));
+  const ARIT = { '+': ['CLC', 'ADC'], '-': ['SEC', 'SBC'], '&': [null, 'AND'], '|': [null, 'ORA'], '^': [null, 'EOR'] };
+
+  function genBinaria(e) {
+    const op = e.op;
+    if (['==', '!=', '<', '>', '<=', '>=', '&&', '||'].includes(op)) return genBooleano(e);
+    let b = e.b;
+    if (ARIT[op]) {
+      const [prep, ins] = ARIT[op];
+      if (b.const !== undefined) {
+        const k = e.escala ? (b.const << 16 >> 16) * e.escala : b.const;
+        genEsq(e.a);
+        if (prep) emit(prep);
+        emit(`${ins} ${lo(k)}`); emit('TAY'); emit('TXA'); emit(`${ins} ${hi(k)}`); emit('TAX'); emit('TYA');
+        if (eh8(e.a.t) && eh8(b.t) && ['&', '|', '^'].includes(op)) emit('LDX #0');
+        return;
+      }
+      genEsq(e.a); empilhar(); gen(b);
+      if (e.escala) escalar(e.escala);
+      emit('STA __t0'); emit('STX __t1');
+      emit('PLA'); if (prep) emit(prep); emit(`${ins} __t0`); emit('TAY'); emit('PLA'); emit(`${ins} __t1`); emit('TAX'); emit('TYA');
+      profundidade -= 2;
+      if (e.difPtr > 1) {
+        // (p − q) / tamanho do elemento
+        if ((e.difPtr & (e.difPtr - 1)) === 0) {
+          for (let n = e.difPtr; n > 1; n >>= 1) { emit('TAY'); emit('TXA'); emit('CMP #$80'); emit('ROR A'); emit('TAX'); emit('TYA'); emit('ROR A'); }
+        } else { empilhar(); carregarConst(e.difPtr); chamarAjudante('__divs16'); }
+      }
+      return;
+    }
+    if ((op === '<<' || op === '>>') && b.const !== undefined) {
+      const k = b.const;
+      genEsq(e.a);
+      if (k >= 16) { carregarConst(0); return; }
+      if (op === '<<') {
+        if (k >= 8) { emit('TAX'); emit('LDA #0'); for (let i = 8; i < k; i++) { emit('STX __t1'); emit('ASL __t1'); emit('LDX __t1'); } return; }
+        emit('STX __t1'); for (let i = 0; i < k; i++) { emit('ASL A'); emit('ROL __t1'); } emit('LDX __t1'); return;
+      }
+      emit('STX __t1');
+      for (let i = 0; i < k; i++) {
+        if (e.t.uns || eh8(e.a.t)) emit('LSR __t1');
+        else { emit('LDY __t1'); emit('CPY #$80'); emit('ROR __t1'); }
+        emit('ROR A');
+      }
+      emit('LDX __t1'); return;
+    }
+    if (op === '*' && b.const === undefined && e.a.const !== undefined) { const t = e.a; e = { ...e, a: b }; b = t; }   // k * x → x * k
+    if (op === '*' && b.const !== undefined && [2, 4, 8, 16].includes(b.const & 0xFFFF)) {
+      genEsq(e.a); emit('STX __t1');
+      for (let i = 1; i < (b.const & 0xFFFF); i <<= 1) { emit('ASL A'); emit('ROL __t1'); }
+      emit('LDX __t1'); return;
+    }
+    if (op === '*' && b.const !== undefined && contarBits(b.const & 0xFFFF) <= 4) {
+      // multiplicação por constante com poucos bits 1: "desloca e soma" sem laço
+      // (ex.: x * 10 = x*8 + x*2), bem mais rápida que a rotina geral __mul16
+      const k = b.const & 0xFFFF;
+      genEsq(e.a);
+      if (k === 0) { carregarConst(0); return; }
+      if (k === 1) return;
+      emit('STA __t2'); emit('STX __t3'); emit('LDA #0'); emit('STA __t4'); emit('STA __t5');
+      const alto = 31 - Math.clz32(k);
+      for (let i = 0; i <= alto; i++) {
+        if (k & (1 << i)) { emit('CLC'); emit('LDA __t4'); emit('ADC __t2'); emit('STA __t4'); emit('LDA __t5'); emit('ADC __t3'); emit('STA __t5'); }
+        if (i < alto) { emit('ASL __t2'); emit('ROL __t3'); }
+      }
+      emit('LDA __t4'); emit('LDX __t5'); return;
+    }
+    if ((op === '/' || op === '%') && e.t.uns && b.const !== undefined && [2, 4, 8, 16, 32, 64, 128, 256].includes(b.const)) {
+      genEsq(e.a);
+      if (op === '%') { const m = b.const - 1; emit(`AND ${lo(m)}`); emit('TAY'); emit('TXA'); emit(`AND ${hi(m)}`); emit('TAX'); emit('TYA'); return; }
+      emit('STX __t1'); for (let i = 1; i < b.const; i <<= 1) { emit('LSR __t1'); emit('ROR A'); } emit('LDX __t1'); return;
+    }
+    // caso geral com ajudante do runtime: esquerdo na pilha, direito em A/X
+    const ajud = {
+      '*': '__mul16', '/': e.t.uns ? '__divu16' : '__divs16', '%': e.t.uns ? '__modu16' : '__mods16',
+      '<<': '__shl16', '>>': (e.t.uns || eh8(e.a.t)) ? '__shr16u' : '__shr16s',
+    }[op];
+    if (!ajud) erro(`Operador ${op} não suportado.`, e.tok);
+    genEsq(e.a); empilhar(); gen(b);
+    chamarAjudante(ajud);
+  }
+  function contarBits(v) { let n = 0; while (v) { n += v & 1; v >>>= 1; } return n; }
+  function chamarAjudante(nome) {
+    usados.add(nome);
+    emit(`JSR ${nome}`);
+    descartar(2); profundidade -= 2;
+  }
+
+  // ------------------------------------------------------------ condições
+  /**
+   * Gera desvio para "alvo" quando a condição tiver o valor "quando" (true/false).
+   * Usa as flags diretamente sempre que possível (comparações de 8 bits, constantes).
+   */
+  function genCond(e, alvo, quando) {
+    if (e.const !== undefined) { if (!!e.const === quando) emit(`JMP ${alvo}`); return; }
+    if (e.n === 'un' && e.op === '!') return genCond(e.e, alvo, !quando);
+    if (e.n === 'bin' && (e.op === '&&' || e.op === '||')) {
+      const curto = (e.op === '&&') ? !quando : quando;   // desvio de curto-circuito vai direto ao alvo?
+      if (curto) { genCond(e.a, alvo, quando); genCond(e.b, alvo, quando); }
+      else { const ls = novo(); genCond(e.a, ls, !quando); genCond(e.b, alvo, quando); rotulo(ls); }
+      return;
+    }
+    if (e.n === 'bin' && ['==', '!=', '<', '>', '<=', '>='].includes(e.op)) {
+      const f = genComparacao(e);
+      return saltarSe(quando ? f : negar(f), alvo);
+    }
+    gen(e);
+    emit('STX __t0'); emit('ORA __t0');
+    saltarSe(quando ? '!Z' : 'Z', alvo);
+  }
+  const NEG = { 'Z': '!Z', '!Z': 'Z', 'C': '!C', '!C': 'C', 'N': '!N', '!N': 'N', 'C&!Z': '!C|Z', '!C|Z': 'C&!Z' };
+  const negar = (f) => NEG[f];
+  function saltarSe(f, alvo) {
+    const s = novo();
+    switch (f) {
+      case 'Z': emit(`BNE ${s}`); break;
+      case '!Z': emit(`BEQ ${s}`); break;
+      case 'C': emit(`BCC ${s}`); break;
+      case '!C': emit(`BCS ${s}`); break;
+      case 'N': emit(`BPL ${s}`); break;
+      case '!N': emit(`BMI ${s}`); break;
+      case 'C&!Z': emit(`BCC ${s}`); emit(`BEQ ${s}`); break;
+      case '!C|Z': { const j = novo(); emit(`BCC ${j}`); emit(`BNE ${s}`); rotulo(j); break; }
+    }
+    emit(`JMP ${alvo}`);
+    rotulo(s);
+  }
+  /** Operando simples de 8 bits para CMP direto: retorna texto do operando ou null. */
+  function operando8(e) {
+    if (e.const !== undefined) return (e.const >= 0 && e.const <= 255) ? lo(e.const) : null;
+    if (e.n === 'id' && eh8(e.t)) return e.sim.cls === 'global' ? e.sim.label : null;
+    return null;
+  }
+  /** Gera a comparação e retorna a condição de flags que indica VERDADEIRO. */
+  function genComparacao(e) {
+    const op = e.op, a = e.a, b = e.b;
+    const ta = decai(a.t), tb = decai(b.t);
+    // 8 bits sem sinal contra operando simples
+    if (eh8(ta) && (eh8(tb) || (b.const !== undefined && b.const <= 255))) {
+      const ob = operando8(b);
+      if (ob) {
+        gen(a); emit(`CMP ${ob}`);
+        return { '==': 'Z', '!=': '!Z', '<': '!C', '>=': 'C', '>': 'C&!Z', '<=': '!C|Z' }[op];
+      }
+      if (b.n === 'id' && eh8(tb) && b.sim.cls !== 'global') {
+        gen(a); emit(`CMP ${offDe(b.sim)},S`);
+        return { '==': 'Z', '!=': '!Z', '<': '!C', '>=': 'C', '>': 'C&!Z', '<=': '!C|Z' }[op];
+      }
+    }
+    // 16 bits contra constante
+    if (b.const !== undefined) {
+      let k = b.const;
+      gen(a);
+      if (op === '==' || op === '!=') {
+        const s = novo();
+        emit(`CMP ${lo(k)}`); emit(`BNE ${s}`); emit(`CPX ${hi(k)}`); rotulo(s);
+        return op === '==' ? 'Z' : '!Z';
+      }
+      let opr = op;
+      const ks = e.uns ? k : (k << 16 >> 16);
+      if (op === '>' || op === '<=') {              // a > k ≡ !(a < k+1)
+        if ((e.uns && k === 0xFFFF) || (!e.uns && ks === 32767)) { emit('CLC'); return op === '>' ? 'C' : '!C'; }
+        k = (k + 1) & 0xFFFF; opr = op === '>' ? '>=' : '<';
+      }
+      emit(`CMP ${lo(k)}`); emit('TXA'); emit(`SBC ${hi(k)}`);
+      if (e.uns) return opr === '<' ? '!C' : 'C';
+      const s = novo(); emit(`BVC ${s}`); emit('EOR #$80'); rotulo(s);
+      return opr === '<' ? 'N' : '!N';
+    }
+    // caso geral 16 bits
+    if (op === '==' || op === '!=') {
+      gen(a); empilhar(); gen(b);
+      emit('STA __t0'); emit('STX __t1');
+      emit('PLA'); emit('EOR __t0'); emit('STA __t0'); emit('PLA'); emit('EOR __t1'); emit('ORA __t0');
+      profundidade -= 2;
+      return op === '==' ? 'Z' : '!Z';
+    }
+    // a<b, a>=b: calcula a−b ; a>b, a<=b: calcula b−a
+    const [p, q] = (op === '<' || op === '>=') ? [a, b] : [b, a];
+    gen(p); empilhar(); gen(q);
+    emit('STA __t0'); emit('STX __t1');
+    emit('PLA'); emit('CMP __t0'); emit('PLA'); emit('SBC __t1');
+    profundidade -= 2;
+    const menor = (op === '<' || op === '>');       // p < q ?
+    if (e.uns) return menor ? '!C' : 'C';
+    const s = novo(); emit(`BVC ${s}`); emit('EOR #$80'); rotulo(s);
+    return menor ? 'N' : '!N';
+  }
+
+  // ------------------------------------------------------------ atribuição
+  function genAtribuicao(e) {
+    let rhs = e.b;
+    if (e.copia) return genCopiaStruct(e);
+    if (e.op !== '=') {
+      const op = e.op.slice(0, -1);
+      const loc = e.a.n === 'id' ? null : localizar(e.a);
+      if (e.a.n === 'id' || loc) {
+        rhs = { n: 'bin', op, a: e.a, b: e.b, t: decai(e.a.t), tok: e.tok };
+        if (e.a.t.k === 'ptr') rhs.escala = tamanho(e.a.t.to);
+        rhs.uns = e.a.t.uns;
+        gen(rhs);
+        if (loc) armazenarEm(loc, e.a.t); else armazenarVar(e.a.sim, e.a.t);
+        return;
+      }
+      // alvo indireto: calcula o endereço uma única vez
+      const k = genEnderecoBase(e.a, tamanho(e.a.t)); empilhar();
+      emit('LDA 1,S'); emit('STA __ptr'); emit('LDA 2,S'); emit('STA __ptr+1');
+      if (eh8(e.a.t)) { emit(`LDY #${k}`); emit('LDA (__ptr),Y'); emit('LDX #0'); }
+      else { emit(`LDY #${k + 1}`); emit('LDA (__ptr),Y'); emit('TAX'); emit('DEY'); emit('LDA (__ptr),Y'); }
+      const tmp = { n: '__pilha', t: e.a.t };
+      const bin = { n: 'bin', op, a: tmp, b: e.b, t: decai(e.a.t), uns: e.a.t.uns, tok: e.tok };
+      if (e.a.t.k === 'ptr') bin.escala = tamanho(e.a.t.to);
+      genBinariaComEsquerdoEmAX(bin);
+      gravarIndiretoPilha(e.a.t, k);
+      return;
+    }
+    const a = e.a;
+    if (a.n === 'id') { gen(rhs); converter(rhs.t, a.t); armazenarVar(a.sim, a.t); return; }
+    const loc = localizar(a);
+    if (loc) { gen(rhs); converter(rhs.t, a.t); armazenarEm(loc, a.t); return; }
+    if (a.n === 'un' && a.op === '*' && a.e.const !== undefined) {
+      gen(rhs);
+      emit(`STA ${h4(a.e.const)}`);
+      if (eh8(a.t)) emit('LDX #0'); else emit(`STX ${h4(a.e.const + 1)}`);
+      return;
+    }
+    const r = vetorRapido(a);
+    if (r) {
+      if (r.k !== undefined) {
+        gen(rhs);
+        emit(`STA ${r.s.label}+${r.k}`);
+        if (r.esc === 1) emit('LDX #0'); else emit(`STX ${r.s.label}+${r.k + 1}`);
+        return;
+      }
+      gen(r.i); emit('PHA'); profundidade += 1;
+      gen(rhs);
+      emit('STA __t0'); emit('STX __t1');
+      emit('PLA'); profundidade -= 1;
+      if (r.esc === 2) emit('ASL A');
+      emit('TAY'); emit('LDA __t0'); emit(`STA ${r.s.label},Y`);
+      if (r.esc === 1) emit('LDX #0');
+      else { emit('LDA __t1'); emit(`STA ${r.s.label}+1,Y`); emit('TAX'); emit('LDA __t0'); }
+      return;
+    }
+    const k = genEnderecoBase(a, tamanho(a.t)); empilhar();
+    gen(rhs);
+    gravarIndiretoPilha(a.t, k);
+  }
+  /** a = b com structs: copia tamanho(a) bytes com a rotina __copiar do runtime. */
+  function genCopiaStruct(e) {
+    comentario(`cópia de ${nomeTipo(e.t)} (${e.copia} bytes)`);
+    genEndereco(e.a); empilhar();
+    genEndereco(e.b); emit('STA __ptr'); emit('STX __ptr+1');
+    emit('PLA'); emit('STA __ptr2'); emit('PLA'); emit('STA __ptr2+1'); profundidade -= 2;
+    emit(`LDA ${lo(e.copia)}`); emit('STA __t0'); emit(`LDA ${hi(e.copia)}`); emit('STA __t1');
+    emit('JSR __copiar');
+  }
+  /** Operação binária cujo operando esquerdo já está em A/X. */
+  function genBinariaComEsquerdoEmAX(bin) {
+    // o nó '__ax' indica "operando esquerdo já está em A/X" (ver genEsq)
+    genBinaria({ ...bin, a: { n: '__ax', t: bin.a.t } });
+  }
+
+  // ------------------------------------------------------------ ++ e --
+  function genIncDec(e, descartarValor) {
+    const alvo = e.e, t = alvo.t, passo = t.k === 'ptr' ? tamanho(t.to) : 1;
+    const inc = e.op === '++';
+    const fixo = passo === 1 ? localizar(alvo) : null;
+    if (fixo && fixo.label) {
+      const L = textoFixo(fixo);
+      if (!descartarValor && e.n === 'pos') carregarDe(fixo, t);
+      if (eh8(t)) emit(`${inc ? 'INC' : 'DEC'} ${L}`);
+      else if (inc) { const s = novo(); emit(`INC ${L}`); emit(`BNE ${s}`); emit(`INC ${L}+1`); rotulo(s); }
+      else { const s = novo(); emit(`LDY ${L}`); emit(`BNE ${s}`); emit(`DEC ${L}+1`); rotulo(s); emit(`DEC ${L}`); }
+      if (!descartarValor && e.n === 'pre') carregarDe(fixo, t);
+      return;
+    }
+    // caso geral: x = x ± passo ; pós-fixo devolve o valor antigo
+    const num = { n: 'num', v: 1, t: { k: 'int' }, const: 1, tok: e.tok };
+    const atr = { n: 'atr', op: inc ? '+=' : '-=', a: alvo, b: num, t, tok: e.tok };
+    genAtribuicao(atr);
+    if (e.n === 'pos' && !descartarValor) {
+      const k = inc ? -passo : passo;
+      emit('CLC'); emit(`ADC ${lo(k)}`); emit('TAY'); emit('TXA'); emit(`ADC ${hi(k)}`); emit('TAX'); emit('TYA');
+      if (eh8(t)) emit('LDX #0');
+    }
+  }
+
+  // ------------------------------------------------------------ chamadas
+  function genChamada(e) {
+    for (let i = e.args.length - 1; i >= 0; i--) { gen(e.args[i]); empilhar(); }
+    emit(`JSR ${e.sim.label}`);
+    const n = 2 * e.args.length;
+    descartar(n); profundidade -= n;
+  }
+
+  /** Gera expressão cujo valor será descartado (permite atalhos). */
+  function genDescartar(e) {
+    if (e.n === 'pre' || e.n === 'pos') return genIncDec(e, true);
+    gen(e);
+  }
+
+  // ------------------------------------------------------------ comandos
+  function linhaC(tok) {
+    if (tok && tok.arq === 'programa.c') emit(`.LINE ${tok.linha}`);
+    else emit('.LINE 0');
+  }
+  function comando(c) {
+    switch (c.n) {
+      case 'bloco': for (const x of c.corpo) comando(x); return;
+      case 'vazio': return;
+      case 'decl':
+        for (const d of c.decls) {
+          if (!d.init || d.estaticoInit) continue;
+          linhaC(d.tok);
+          comentario(`${d.nome} = …`);
+          gen(d.init); converter(d.init.t, d.tipo); armazenarVar(d.sim, d.tipo);
+        }
+        return;
+      case 'expr': linhaC(c.tok); genDescartar(c.e); return;
+      case 'if': {
+        linhaC(c.tok);
+        const lelse = novo(), lfim = novo();
+        genCond(c.c, lelse, false);
+        comando(c.entao);
+        if (c.senao) { emit(`JMP ${lfim}`); rotulo(lelse); comando(c.senao); rotulo(lfim); }
+        else rotulo(lelse);
+        return;
+      }
+      case 'while': {
+        const ltopo = novo(), lfim = novo();
+        rotulo(ltopo); linhaC(c.tok);
+        genCond(c.c, lfim, false);
+        lacos.push({ cont: ltopo, fim: lfim }); comando(c.corpo); lacos.pop();
+        emit(`JMP ${ltopo}`); rotulo(lfim);
+        return;
+      }
+      case 'do': {
+        const ltopo = novo(), lcont = novo(), lfim = novo();
+        rotulo(ltopo);
+        lacos.push({ cont: lcont, fim: lfim }); comando(c.corpo); lacos.pop();
+        rotulo(lcont); linhaC(c.tok);
+        genCond(c.c, ltopo, true);
+        rotulo(lfim);
+        return;
+      }
+      case 'for': {
+        const ltopo = novo(), lcont = novo(), lfim = novo();
+        if (c.ini) comando(c.ini);
+        rotulo(ltopo); linhaC(c.tok);
+        if (c.c) genCond(c.c, lfim, false);
+        lacos.push({ cont: lcont, fim: lfim }); comando(c.corpo); lacos.pop();
+        rotulo(lcont);
+        if (c.passo) { linhaC(c.tok); genDescartar(c.passo); }
+        emit(`JMP ${ltopo}`); rotulo(lfim);
+        return;
+      }
+      case 'return':
+        linhaC(c.tok);
+        if (c.e) { gen(c.e); converter(c.e.t, fn.sim.t.ret); }
+        emit(`JMP ${rotRet}`);
+        return;
+      case 'switch': {
+        linhaC(c.tok);
+        const lfim = novo();
+        const t8 = eh8(decai(c.c.t));
+        comentario(`switch: ${c.casos.length} caso(s)${c.padrao ? ' + default' : ''}`);
+        gen(c.c);
+        for (const k of c.casos) {
+          k.rot = novo('Lcase');
+          if (t8 && k.valor > 255) continue;          // char nunca vale mais que 255
+          const s = novo();
+          emit(`CMP ${lo(k.valor)}`); emit(`BNE ${s}`);
+          if (!t8) { emit(`CPX ${hi(k.valor)}`); emit(`BNE ${s}`); }
+          emit(`JMP ${k.rot}`);
+          rotulo(s);
+        }
+        if (c.padrao) c.padrao.rot = novo('Ldefault');
+        emit(`JMP ${c.padrao ? c.padrao.rot : lfim}`);
+        const externo = lacos[lacos.length - 1];
+        lacos.push({ cont: externo ? externo.cont : null, fim: lfim }); comando(c.corpo); lacos.pop();
+        rotulo(lfim);
+        return;
+      }
+      case 'case': case 'default': rotulo(c.rot); return;
+      case 'break': linhaC(c.tok); emit(`JMP ${lacos[lacos.length - 1].fim}`); return;
+      case 'continue': linhaC(c.tok); emit(`JMP ${lacos[lacos.length - 1].cont}`); return;
+      case 'asm':
+        linhaC(c.tok);
+        comentario('asm (código do programador)');
+        for (const l of c.texto.split('\n')) if (l.trim()) linhas.push('        ' + l.trim());
+        return;
+    }
+    erro(`Comando não suportado (${c.n}).`, c.tok);
+  }
+
+  // ------------------------------------------------------------ funções alcançáveis
+  const alcancaveis = new Set();
+  // tipos (struct pode apontar para si mesma) e listas repetidas não contêm chamadas
+  const NAO_VISITAR = new Set(['tok', 'sim', 't', 'sym', 'tipo', 'defs', 'casos', 'padrao']);
+  {
+    const fila = ['main'];
+    const visitar = (no, acc) => {
+      if (!no || typeof no !== 'object') return;
+      if (Array.isArray(no)) { no.forEach(x => visitar(x, acc)); return; }
+      if (no.n === 'chamada') acc.push(no.nome);
+      if (no.n === 'asm') for (const m of no.texto.matchAll(/\b_([A-Za-z_]\w*)/g)) acc.push(m[1]);
+      for (const k of Object.keys(no)) if (!NAO_VISITAR.has(k)) visitar(no[k], acc);
+    };
+    while (fila.length) {
+      const nome = fila.pop();
+      if (alcancaveis.has(nome)) continue;
+      const s = sem.funcoes.get(nome);
+      if (!s) continue;
+      if (!s.def) erro(`A função "${nome}" foi declarada mas não definida.`, s.tok);
+      alcancaveis.add(nome);
+      const acc = [];
+      visitar(s.def.corpo, acc);
+      fila.push(...acc);
+    }
+  }
+
+  // ------------------------------------------------------------ montagem do texto
+  const saida = [];
+  const S = (...xs) => saida.push(...xs);
+
+  for (const s of sem.funcoes.values()) {
+    if (!alcancaveis.has(s.nome)) continue;
+    fn = s.info; rotRet = novo('Lret_');
+    profundidade = 0;
+    comentario('-------------------------------------------------------------');
+    comentario(`${nomeTipo(s.t.ret)} ${s.nome}(${s.t.params.map(p => nomeTipo(p.tipo) + ' ' + p.nome).join(', ')})`);
+    if (fn.params.length || fn.locais) {
+      comentario(`quadro: ${fn.locais} byte(s) de locais; parâmetros acima do endereço de retorno`);
+    }
+    rotulo(s.label);
+    const L = fn.locais;
+    if (L > 0 && L <= 4) for (let i = 0; i < L; i++) emit('PHA');
+    else if (L > 4) { emit('TSX'); emit('TXA'); emit('SEC'); emit(`SBC #${L}`); emit('TAX'); emit('TXS'); }
+    comando(s.def.corpo);
+    if (profundidade !== 0) throw new Error(`Gerador: profundidade de pilha inconsistente em ${s.nome} (${profundidade}).`);
+    rotulo(rotRet);
+    descartar(L);
+    emit('RTS');
+  }
+  const codigo = linhas.splice(0);
+
+  // ------------------------------------------------------------ dados
+  const valorInit = (e, t) => {
+    if (e.n === 'str') return e.label;
+    if (e.n === 'un' && e.op === '&' && e.addrLabel) return e.addrLabel;
+    if (e.n === 'id' && e.sim && e.sim.cls === 'global' && e.sim.t.k === 'array') return e.sim.label;
+    if (e.const !== undefined) return String(e.const);
+    erro('Inicializador de variável global precisa ser constante (número, texto ou endereço de global).', e.tok);
+  };
+  /** Achata o valor inicial em itens [tamanho, texto] (1 = .BYTE, 2 = .WORD), na ordem da memória. */
+  function itensIniciais(t, init, s, out) {
+    const zeros = (n) => { for (let i = 0; i < n; i++) out.push([1, '0']); };
+    if (!init) { zeros(tamanho(t)); return; }
+    if (t.k === 'array') {
+      const el = t.of, n = t.n;
+      if (init.n === 'str') {
+        if (el.k !== 'char') erro('Texto só inicializa vetor de char.', s.tok);
+        if (init.v.length > n) erro(`Texto maior que o vetor "${s.nome}".`, s.tok);
+        for (const ch of init.v) out.push([1, String(ch.charCodeAt(0) & 0xFF)]);
+        zeros(n - init.v.length);
+        return;
+      }
+      if (init.n !== 'lista') erro(`Inicializador inválido para o vetor "${s.nome}".`, s.tok);
+      if (init.itens.length > n) erro(`Itens demais no inicializador de "${s.nome}" (${init.itens.length} > ${n}).`, s.tok);
+      for (let i = 0; i < n; i++) itensIniciais(el, init.itens[i], s, out);
+      return;
+    }
+    if (t.k === 'struct') {
+      if (init.n !== 'lista') erro(`Inicializador da struct "${s.nome}" precisa de chaves { }.`, s.tok);
+      t.campos.forEach((c, i) => itensIniciais(c.tipo, init.itens[i], s, out));
+      return;
+    }
+    if (init.n === 'lista') erro(`Chaves só inicializam vetores e structs ("${s.nome}").`, s.tok);
+    const v = valorInit(init, t);
+    if (tamanho(t) === 1) out.push([1, /^\d+$/.test(v) ? String(Number(v) & 0xFF) : v]);
+    else out.push([2, v]);
+  }
+  /** Gera as linhas .BYTE/.WORD que representam o valor inicial. */
+  function dadosIniciais(s) {
+    const itens = [], out = [];
+    itensIniciais(s.t, s.init, s, itens);
+    for (let i = 0; i < itens.length;) {
+      const tam = itens[i][0], grupo = [];
+      while (i < itens.length && itens[i][0] === tam && grupo.length < 16) grupo.push(itens[i++][1]);
+      out.push(`        ${tam === 1 ? '.BYTE' : '.WORD'} ${grupo.join(', ')}`);
+    }
+    return out;
+  }
+
+  const rom = [], dataImg = [], ram = [];
+  let endData = RAM_INICIO;
+  const comInit = sem.globais.filter(s => s.init && !s.constante);
+  const semInit = sem.globais.filter(s => !s.init && !s.constante);
+  const constantes = sem.globais.filter(s => s.constante);
+  for (const s of comInit) {
+    ram.push(`${s.label} = ${h4(endData)}        ; ${nomeTipo(s.t)} ${s.nome}`);
+    dataImg.push(...dadosIniciais(s));
+    endData += tamanho(s.t);
+  }
+  const tamData = endData - RAM_INICIO;
+  const iniBss = endData;
+  for (const s of semInit) {
+    ram.push(`${s.label} = ${h4(endData)}        ; ${nomeTipo(s.t)} ${s.nome}`);
+    endData += Math.max(1, tamanho(s.t));
+  }
+  if (endData > RAM_FIM + 1) erro(`Variáveis globais ocupam ${endData - RAM_INICIO} bytes; a RAM disponível é de ${RAM_FIM + 1 - RAM_INICIO} bytes.`, { linha: 1, coluna: 1 });
+  for (const s of constantes) {
+    if (!s.init) erro(`A constante "${s.nome}" precisa de valor inicial.`, s.tok);
+    rom.push(`${s.label}:        ; const ${nomeTipo(s.t)} ${s.nome}`);
+    rom.push(...dadosIniciais(s));
+  }
+  for (const st of sem.strings) {
+    rom.push(`${st.label}:        ; "${st.v.replace(/[\x00-\x1f"\\]/g, '.').slice(0, 40)}"`);
+    const bytes = [...st.v].map(c => c.charCodeAt(0) & 0xFF);
+    bytes.push(0);
+    for (let i = 0; i < bytes.length; i += 16) rom.push('        .BYTE ' + bytes.slice(i, i + 16).join(', '));
+  }
+
+  // ------------------------------------------------------------ programa final
+  S('; =============================================================');
+  S('; Programa gerado pelo compilador Wakatta C');
+  S('; Wakatta8bits — Desenvolvido por Prof. Dr. Eduardo Wenzel Brião');
+  S('; =============================================================');
+  S('');
+  S('; ---- variáveis globais na RAM (endereços fixos) ----');
+  S(...(ram.length ? ram : ['; (nenhuma)']));
+  S(`__data_run = ${h4(RAM_INICIO)}`);
+  S(`__data_size = ${tamData}`);
+  S(`__bss_start = ${h4(iniBss)}`);
+  S(`__bss_size = ${endData - iniBss}`);
+  S('');
+  S(opcoes.runtimeInicio);
+  S('; ---- código do programa ----');
+  S(...codigo);
+  S('');
+  S('; ---- ajudantes do runtime usados ----');
+  S(opcoes.ajudantes(usados));
+  S('; ---- dados constantes (ROM) ----');
+  S(...rom);
+  S('; ---- imagem dos dados inicializados (copiada para a RAM na partida) ----');
+  S('__data_load:');
+  S(...dataImg);
+  S('');
+  S('; ---- vetores de interrupção ----');
+  S('        .ORG $FFFA');
+  S('        .WORD __nmi, __start, __irq');
+  return { asm: saida.join('\n'), funcoes: [...alcancaveis], ramUsada: endData - RAM_INICIO };
+}
+
+
+// ===== src/compiler/runtime.js =====
+// =============================================================================
+// Wakatta C — Runtime em Assembly (crt0 + ajudantes aritméticos)
+// Desenvolvido por Prof. Dr. Eduardo Wenzel Brião.
+//
+// crt0: inicializa a pilha, copia os dados inicializados da ROM para a RAM,
+// zera as variáveis sem valor inicial (BSS), chama main() e executa HLT.
+// Ajudantes: multiplicação, divisão, resto e deslocamentos de 16 bits, que a
+// CPU de 8 bits não possui como instruções. Só os usados são incluídos.
+// Convenção dos ajudantes: operando esquerdo empilhado (3,S e 4,S dentro do
+// ajudante, por causa do endereço de retorno), operando direito em A/X.
+// =============================================================================
+
+const RUNTIME_INICIO = `; ---- runtime Wakatta C: temporários na página zero ----
+__t0 = $00
+__t1 = $01
+__t2 = $02
+__t3 = $03
+__t4 = $04
+__t5 = $05
+__t6 = $06
+__t7 = $07
+__ptr = $10
+__ptr2 = $12
+
+        .ORG $8000
+; ---- crt0: ponto de partida (vetor de RESET) ----
+__start:
+        SEI
+        LDX #$FF
+        TXS                     ; pilha vazia: SP = $FF
+        LDA #<__data_load       ; origem: imagem na ROM
+        STA __ptr
+        LDA #>__data_load
+        STA __ptr+1
+        LDA #<__data_run        ; destino: RAM
+        STA __ptr2
+        LDA #>__data_run
+        STA __ptr2+1
+        LDA #<__data_size
+        STA __t0
+        LDA #>__data_size
+        STA __t1
+        JSR __copiar
+        LDA #<__bss_start       ; zera as variáveis sem inicializador
+        STA __ptr2
+        LDA #>__bss_start
+        STA __ptr2+1
+        LDA #<__bss_size
+        STA __t0
+        LDA #>__bss_size
+        STA __t1
+        JSR __zerar
+        JSR _main
+        HLT                     ; main terminou: a CPU para
+__nmi:  RTI
+__irq:  RTI
+
+; copia (__t1:__t0) bytes de (__ptr) para (__ptr2)
+__copiar:
+        LDY #0
+@laco:  LDA __t0
+        ORA __t1
+        BEQ @fim
+        LDA (__ptr),Y
+        STA (__ptr2),Y
+        INC __ptr
+        BNE @a
+        INC __ptr+1
+@a:     INC __ptr2
+        BNE @b
+        INC __ptr2+1
+@b:     LDA __t0
+        BNE @c
+        DEC __t1
+@c:     DEC __t0
+        JMP @laco
+@fim:   RTS
+
+; zera (__t1:__t0) bytes a partir de (__ptr2)
+__zerar:
+        LDY #0
+@laco:  LDA __t0
+        ORA __t1
+        BEQ @fim
+        LDA #0
+        STA (__ptr2),Y
+        INC __ptr2
+        BNE @b
+        INC __ptr2+1
+@b:     LDA __t0
+        BNE @c
+        DEC __t1
+@c:     DEC __t0
+        JMP @laco
+@fim:   RTS
+`;
+
+const AJUDANTES = {
+  __mul16: `; __mul16: A/X ← esquerdo × direito (16 bits, somas e deslocamentos)
+__mul16:
+        STA __t2
+        STX __t3
+        LDA 3,S
+        STA __t0
+        LDA 4,S
+        STA __t1
+        LDA #0
+        STA __t4
+        STA __t5
+        LDY #16
+@laco:  LSR __t3
+        ROR __t2
+        BCC @sem
+        CLC
+        LDA __t4
+        ADC __t0
+        STA __t4
+        LDA __t5
+        ADC __t1
+        STA __t5
+@sem:   ASL __t0
+        ROL __t1
+        DEY
+        BNE @laco
+        LDA __t4
+        LDX __t5
+        RTS
+`,
+  __divmodu: `; __divmodu: (__t1:__t0) ÷ (__t3:__t2) → quociente em __t1:__t0, resto em __t5:__t4
+; divisão por zero resulta em quociente $FFFF e resto = dividendo
+__divmodu:
+        LDA #0
+        STA __t4
+        STA __t5
+        LDY #16
+@laco:  ASL __t0
+        ROL __t1
+        ROL __t4
+        ROL __t5
+        LDA __t4
+        SEC
+        SBC __t2
+        TAX
+        LDA __t5
+        SBC __t3
+        BCC @n
+        STA __t5
+        STX __t4
+        INC __t0
+@n:     DEY
+        BNE @laco
+        RTS
+`,
+  __carregar_div: `; __carregar_div: prepara __t0/__t1 (esquerdo) e __t2/__t3 (direito) — chamado por JSR a partir de um ajudante
+__carregar_div:
+        STA __t2
+        STX __t3
+        LDA 5,S
+        STA __t0
+        LDA 6,S
+        STA __t1
+        RTS
+`,
+  __divu16: `__divu16:
+        JSR __carregar_div
+        JSR __divmodu
+        LDA __t0
+        LDX __t1
+        RTS
+`,
+  __modu16: `__modu16:
+        JSR __carregar_div
+        JSR __divmodu
+        LDA __t4
+        LDX __t5
+        RTS
+`,
+  __sinais: `; __sinais: guarda sinais e usa valores absolutos (divisão com sinal, truncada para zero)
+__sinais:
+        LDA __t1
+        STA __t7                ; sinal do dividendo (sinal do resto)
+        EOR __t3
+        STA __t6                ; sinal do quociente
+        LDA __t1
+        BPL @a
+        LDA #0
+        SEC
+        SBC __t0
+        STA __t0
+        LDA #0
+        SBC __t1
+        STA __t1
+@a:     LDA __t3
+        BPL @b
+        LDA #0
+        SEC
+        SBC __t2
+        STA __t2
+        LDA #0
+        SBC __t3
+        STA __t3
+@b:     RTS
+`,
+  __divs16: `__divs16:
+        JSR __carregar_div
+        JSR __sinais
+        JSR __divmodu
+        LDA __t6
+        BPL @p
+        LDA #0
+        SEC
+        SBC __t0
+        STA __t0
+        LDA #0
+        SBC __t1
+        STA __t1
+@p:     LDA __t0
+        LDX __t1
+        RTS
+`,
+  __mods16: `__mods16:
+        JSR __carregar_div
+        JSR __sinais
+        JSR __divmodu
+        LDA __t7
+        BPL @p
+        LDA #0
+        SEC
+        SBC __t4
+        STA __t4
+        LDA #0
+        SBC __t5
+        STA __t5
+@p:     LDA __t4
+        LDX __t5
+        RTS
+`,
+  __shl16: `__shl16:
+        TAY
+        LDA 3,S
+        STA __t0
+        LDA 4,S
+        STA __t1
+        CPY #0
+        BEQ @fim
+@laco:  ASL __t0
+        ROL __t1
+        DEY
+        BNE @laco
+@fim:   LDA __t0
+        LDX __t1
+        RTS
+`,
+  __shr16u: `__shr16u:
+        TAY
+        LDA 3,S
+        STA __t0
+        LDA 4,S
+        STA __t1
+        CPY #0
+        BEQ @fim
+@laco:  LSR __t1
+        ROR __t0
+        DEY
+        BNE @laco
+@fim:   LDA __t0
+        LDX __t1
+        RTS
+`,
+  __shr16s: `__shr16s:
+        TAY
+        LDA 3,S
+        STA __t0
+        LDA 4,S
+        STA __t1
+        CPY #0
+        BEQ @fim
+@laco:  LDA __t1
+        CMP #$80                ; C ← bit de sinal
+        ROR __t1
+        ROR __t0
+        DEY
+        BNE @laco
+@fim:   LDA __t0
+        LDX __t1
+        RTS
+`,
+};
+
+const DEPENDENCIAS = {
+  __divu16: ['__carregar_div', '__divmodu'], __modu16: ['__carregar_div', '__divmodu'],
+  __divs16: ['__carregar_div', '__sinais', '__divmodu'], __mods16: ['__carregar_div', '__sinais', '__divmodu'],
+};
+
+/** Texto Assembly dos ajudantes usados (com dependências). */
+function textoAjudantes(usados) {
+  const todos = new Set();
+  for (const u of usados) { todos.add(u); for (const d of DEPENDENCIAS[u] || []) todos.add(d); }
+  return Object.keys(AJUDANTES).filter(k => todos.has(k)).map(k => AJUDANTES[k]).join('\n') || '; (nenhum)';
+}
+
+
+// ===== src/compiler/otimizador.js =====
+// =============================================================================
+// Wakatta C — Otimizador de janela (peephole) sobre o Assembly gerado
+// Desenvolvido por Prof. Dr. Eduardo Wenzel Brião.
+//
+// Etapa 5 do pipeline. Regras pequenas, seguras e fáceis de explicar em aula:
+//  R1  JMP L  seguido imediatamente de  L:          → remove o JMP
+//  R2  STA m  seguido de  LDA m  (mesmo operando)    → remove o LDA
+//  R3  TAY    seguido de  TYA                        → remove o TYA
+//  R4  LDX #0 seguido de outro LDX #0                → remove o segundo
+// R2 e R3 só valem se a instrução seguinte não for um desvio (as flags mudariam);
+// R2 nunca se aplica a registradores de E/S ($60xx): ler um registrador tem efeito.
+// Pode ser desligado na IDE para comparar o código antes/depois.
+// =============================================================================
+
+const instr = (l) => { const m = /^\s+([A-Z]{3})\b\s*(.*?)\s*(;.*)?$/.exec(l); return m ? { m: m[1], op: m[2] } : null; };
+const ehDesvio = (l) => { const i = instr(l || ''); return i && /^(BEQ|BNE|BCS|BCC|BMI|BPL|BVS|BVC)$/.test(i.m); };
+
+function otimizar(asm) {
+  let linhas = asm.split('\n');
+  let mudou = true, total = 0;
+  while (mudou) {
+    mudou = false;
+    const out = [];
+    for (let i = 0; i < linhas.length; i++) {
+      const a = instr(linhas[i]), b = instr(linhas[i + 1] || '');
+      // R1
+      if (a && a.m === 'JMP' && /^[A-Za-z_]\w*$/.test(a.op) && (linhas[i + 1] || '').trim() === a.op + ':') { mudou = true; total++; continue; }
+      // R2
+      if (a && b && a.m === 'STA' && b.m === 'LDA' && a.op === b.op && !/,/.test(a.op) && !/^\$60/.test(a.op) && !ehDesvio(linhas[i + 2])) {
+        out.push(linhas[i]); i++; mudou = true; total++; continue;
+      }
+      // R3
+      if (a && b && a.m === 'TAY' && b.m === 'TYA' && !ehDesvio(linhas[i + 2])) { out.push(linhas[i]); i++; mudou = true; total++; continue; }
+      // R4
+      if (a && b && a.m === 'LDX' && b.m === 'LDX' && a.op === '#0' && b.op === '#0') { out.push(linhas[i]); i++; mudou = true; total++; continue; }
+      out.push(linhas[i]);
+    }
+    linhas = out;
+  }
+  return linhas.join('\n') + `\n; otimizador de janela: ${total} instrução(ões) removida(s)`;
+}
+
+
+// ===== src/compiler/compilador.js =====
+// =============================================================================
+// Wakatta C — Ponto de entrada do compilador
+// Desenvolvido por Prof. Dr. Eduardo Wenzel Brião.
+//
+// Pipeline: fonte → pré-processador → lexer → parser (AST) → análise semântica
+//           → gerador de código (Assembly) → otimizador de janela → assembler.
+// A biblioteca <wakatta.h> é escrita em Wakatta C (lib/wakatta.c) e compilada
+// junto com o programa; só as funções usadas entram no executável.
+// =============================================================================
+
+
+
+
+
+
+
+
+
+/**
+ * Compila um programa Wakatta C.
+ * @returns {{assembly, programa, funcoes, ramUsada, estatisticas}}
+ * @throws ErroC (erro no código C) ou Error (erro interno, com explicação)
+ */
+function compilarC(fonte, opcoes = {}) {
+  const lib = opcoes.biblioteca || BIBLIOTECA;
+  const macros = new Map();
+  let usaLib = false;
+  const incluir = (nome) => {
+    if (nome === 'wakatta.h') { usaLib = true; return { texto: lib['wakatta.h'], arq: 'wakatta.h' }; }
+    return null;
+  };
+  const prog = preprocessar(fonte, 'programa.c', incluir, macros);
+  let tokens = prog.tokens.slice(0, -1);
+  if (usaLib) {
+    const impl = preprocessar(lib['wakatta.c'], 'wakatta.c', incluir, macros, new Set(['wakatta.h']));
+    tokens = tokens.concat(impl.tokens);
+  } else tokens.push(prog.tokens[prog.tokens.length - 1]);
+
+  const ast = analisar(tokens);
+  const sem = analisarSemantica(ast);
+  const ger = gerarCodigo(sem, { runtimeInicio: RUNTIME_INICIO, ajudantes: textoAjudantes });
+  const asm = opcoes.semOtimizacao ? ger.asm : otimizar(ger.asm);
+  let programa;
+  try {
+    programa = montar(asm);
+  } catch (e) {
+    if (e instanceof ErroMontagem) {
+      // Erro no Assembly gerado: normalmente vem de asm("...") escrito pelo programador.
+      const err = new Error('Erro ao montar o Assembly gerado (verifique blocos asm):\n' + e.message);
+      err.assembly = asm; err.errosMontagem = e.erros;
+      throw err;
+    }
+    throw e;
+  }
+  return {
+    assembly: asm, programa, funcoes: ger.funcoes, ramUsada: ger.ramUsada,
+    estatisticas: { bytes: programa.size, linhasAsm: asm.split('\n').length },
+  };
+}
+
+
+// ===== src/platform/plataforma.js =====
+// =============================================================================
+// Wakatta8bits — Adaptadores do navegador (vídeo, áudio, controles)
+// Desenvolvido por Prof. Dr. Eduardo Wenzel Brião.
+//
+// O hardware virtual (src/core) não conhece o navegador. Estes adaptadores
+// apenas MOSTRAM o quadro, TOCAM as amostras e INFORMAM os botões pressionados.
+// =============================================================================
+
+/** Exibe o quadro RGBA da PPU num <canvas> de 256×240. */
+class Video {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d', { alpha: false });
+    this.img = this.ctx.createImageData(256, 240);
+  }
+  mostrar(quadro) { this.img.data.set(quadro); this.ctx.putImageData(this.img, 0, 0); }
+}
+
+// -------------------------------------------------------------------- áudio
+/**
+ * Toca as amostras geradas pela APU (o navegador exige um gesto do usuário).
+ *
+ * Usa apenas AudioBufferSourceNode agendados em sequência: nenhum módulo é
+ * carregado (sem AudioWorklet, sem Blob/URL, sem servidor nem socket), então o
+ * som funciona igual em file://, no GitHub Pages e em qualquer hospedagem
+ * estática — não há como surgir erro de CORS ou de "origem nula".
+ */
+class SaidaAudio {
+  constructor() { this.ctx = null; this.ganho = null; this.ativo = false; this.erro = null; this.proximo = 0; this.fontes = new Set(); }
+  async ativar() {
+    if (this.ativo) { await this.ctx.resume(); return true; }
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) throw new Error('Web Audio indisponível neste navegador.');
+      this.ctx = new AC();
+      this.ganho = this.ctx.createGain();
+      this.ganho.gain.value = 0.9;
+      this.ganho.connect(this.ctx.destination);
+      await this.ctx.resume();
+      this.ativo = true;
+      return true;
+    } catch (e) { this.erro = e.message; return false; }
+  }
+  get taxa() { return this.ctx ? this.ctx.sampleRate : 44100; }
+  /** Agenda um bloco de amostras (um quadro) logo depois do anterior. */
+  tocar(amostras) {
+    if (!this.ativo || this.ctx.state !== 'running' || !amostras || !amostras.length) return;
+    const ctx = this.ctx, agora = ctx.currentTime;
+    if (this.proximo < agora + 0.01) this.proximo = agora + 0.04;   // atrasou: recomeça com folga
+    if (this.proximo > agora + 0.3) return;                         // adiantou demais (velocidade > 100%): descarta
+    const buf = ctx.createBuffer(1, amostras.length, ctx.sampleRate);
+    buf.getChannelData(0).set(amostras);
+    const f = ctx.createBufferSource();
+    f.buffer = buf; f.connect(this.ganho);
+    f.onended = () => this.fontes.delete(f);
+    f.start(this.proximo);
+    this.fontes.add(f);
+    this.proximo += amostras.length / ctx.sampleRate;
+  }
+  /** Silencia imediatamente (pausa, reset). */
+  limpar() {
+    for (const f of this.fontes) { try { f.stop(); } catch (_) { /* já terminou */ } }
+    this.fontes.clear(); this.proximo = 0;
+  }
+  async suspender() { if (this.ativo) { this.limpar(); await this.ctx.suspend(); } }
+}
+
+// -------------------------------------------------------------------- controles
+const MAPA_PADRAO = {
+  ArrowUp: 'UP', ArrowDown: 'DOWN', ArrowLeft: 'LEFT', ArrowRight: 'RIGHT',
+  KeyW: 'UP', KeyS: 'DOWN', KeyA: 'LEFT', KeyD: 'RIGHT',
+  KeyX: 'A', Space: 'A', KeyZ: 'B', KeyK: 'A', KeyJ: 'B',
+  Enter: 'START', ShiftLeft: 'SELECT', ShiftRight: 'SELECT',
+};
+
+/**
+ * Junta teclado, Gamepad API e joystick na tela num único estado de 8 bits.
+ * As teclas só controlam o jogo quando o foco NÃO está num campo de edição
+ * (corrige o defeito I-01 da v0.1).
+ */
+class Controles {
+  constructor(alvoTeclado, aoDigitar) {
+    this.mapa = { ...MAPA_PADRAO };
+    try { const m = JSON.parse(localStorage.getItem('wakatta.teclas') || 'null'); if (m) this.mapa = m; } catch (_) { /* sem armazenamento */ }
+    this.teclas = 0; this.toque = 0; this.aoDigitar = aoDigitar;
+    this.ativo = () => true;
+    const editavel = (el) => el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.isContentEditable);
+    alvoTeclado.addEventListener('keydown', (e) => {
+      if (editavel(e.target) || !this.ativo()) return;
+      const b = this.mapa[e.code];
+      if (b) { this.teclas |= BOTOES[b]; e.preventDefault(); }
+      if (e.key.length === 1 && aoDigitar) aoDigitar(e.key.charCodeAt(0));
+    });
+    alvoTeclado.addEventListener('keyup', (e) => {
+      const b = this.mapa[e.code];
+      if (b) this.teclas &= ~BOTOES[b];
+    });
+    window.addEventListener('blur', () => { this.teclas = 0; this.toque = 0; });
+  }
+  /** Teclas associadas a um botão (ex.: 'A' → ['KeyX', 'Space']). */
+  teclasDe(botao) { return Object.keys(this.mapa).filter((k) => this.mapa[k] === botao); }
+  /** Troca TODAS as teclas de um botão por uma só; a tecla deixa de servir a outro botão. */
+  definirTecla(botao, codigo) {
+    for (const k of this.teclasDe(botao)) delete this.mapa[k];
+    this.mapa[codigo] = botao; this.teclas = 0; this.salvarMapa();
+  }
+  restaurarPadrao() {
+    this.mapa = { ...MAPA_PADRAO }; this.teclas = 0;
+    try { localStorage.removeItem('wakatta.teclas'); } catch (_) { /* ignora */ }
+  }
+  salvarMapa() { try { localStorage.setItem('wakatta.teclas', JSON.stringify(this.mapa)); } catch (_) { /* ignora */ } }
+  /** Liga os botões do joystick na tela (elementos com data-b="UP"…). */
+  ligarJoystick(raiz) {
+    for (const el of raiz.querySelectorAll('[data-b]')) {
+      const bit = BOTOES[el.dataset.b];
+      const on = (e) => { e.preventDefault(); this.toque |= bit; el.classList.add('apertado'); };
+      const off = (e) => { e.preventDefault(); this.toque &= ~bit; el.classList.remove('apertado'); };
+      el.addEventListener('pointerdown', on); el.addEventListener('pointerup', off);
+      el.addEventListener('pointerleave', off); el.addEventListener('pointercancel', off);
+    }
+  }
+  /** Lê o primeiro gamepad conectado (mapeamento padrão do navegador). */
+  gamepad() {
+    if (!navigator.getGamepads) return 0;
+    for (const g of navigator.getGamepads()) {
+      if (!g) continue;
+      const b = (i) => g.buttons[i] && g.buttons[i].pressed;
+      let m = 0;
+      if (b(0)) m |= BOTOES.A; if (b(1) || b(2)) m |= BOTOES.B;
+      if (b(8)) m |= BOTOES.SELECT; if (b(9)) m |= BOTOES.START;
+      if (b(12) || g.axes[1] < -0.5) m |= BOTOES.UP; if (b(13) || g.axes[1] > 0.5) m |= BOTOES.DOWN;
+      if (b(14) || g.axes[0] < -0.5) m |= BOTOES.LEFT; if (b(15) || g.axes[0] > 0.5) m |= BOTOES.RIGHT;
+      return m;
+    }
+    return 0;
+  }
+  estado() { return (this.teclas | this.toque | this.gamepad()) & 0xFF; }
+}
+
+
+// ===== src/ide/documentacao.js =====
+// =============================================================================
+// Wakatta8bits — Visualizador da documentação (docs/*.md embutidos no pacote)
+// Desenvolvido por Prof. Dr. Eduardo Wenzel Brião.
+// Conversor de Markdown mínimo (títulos, listas, tabelas, código, citações,
+// ênfase, links) — suficiente para os capítulos do projeto, sem dependências.
+// =============================================================================
+
+
+function mdEmLinha(t) {
+  return escHtml(t)
+    .replace(/`([^`]+)`/g, (_, c) => `<code>${c}</code>`)
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^*\w])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')
+    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, txt, url) => {
+      const m = /^(?:\.\/)?(?:docs\/)?([\w-]+)\.md(#.*)?$/.exec(url);
+      if (m) return `<a href="#${m[1]}">${txt}</a>`;
+      if (/^(https?:|#|ide\.html|index\.html|docs\.html)/.test(url)) return `<a href="${url}"${url.startsWith('http') ? ' target="_blank" rel="noopener"' : ''}>${txt}</a>`;
+      return txt;
+    });
+}
+
+function markdownParaHtml(md) {
+  const linhas = md.replace(/\r/g, '').split('\n');
+  const out = [];
+  let i = 0;
+  const ancora = (t) => t.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '-');
+  while (i < linhas.length) {
+    const l = linhas[i];
+    if (/^```/.test(l)) {
+      const buf = []; i++;
+      while (i < linhas.length && !/^```/.test(linhas[i])) buf.push(linhas[i++]);
+      i++; out.push(`<pre><code>${escHtml(buf.join('\n'))}</code></pre>`); continue;
+    }
+    // bloco de código indentado (4 espaços ou tab), como no Markdown padrão
+    if (/^( {4}|\t)/.test(l) && l.trim()) {
+      const buf = [];
+      while (i < linhas.length && (/^( {4}|\t)/.test(linhas[i]) || (!linhas[i].trim() && i + 1 < linhas.length && /^( {4}|\t)\S*/.test(linhas[i + 1]) && linhas[i + 1].trim()))) {
+        buf.push(linhas[i++].replace(/^( {4}|\t)/, ''));
+      }
+      out.push(`<pre><code>${escHtml(buf.join('\n'))}</code></pre>`); continue;
+    }
+    let m;
+    if ((m = /^(#{1,4})\s+(.*)$/.exec(l))) { const n = m[1].length; out.push(`<h${n} id="${ancora(m[2])}">${mdEmLinha(m[2])}</h${n}>`); i++; continue; }
+    if (/^\s*\|/.test(l) && i + 1 < linhas.length && /^\s*\|?\s*:?-{2,}/.test(linhas[i + 1])) {
+      const cel = (x) => x.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map(c => mdEmLinha(c.trim().replace(/\\\|/g, '|')));
+      let h = '<table><thead><tr>' + cel(l).map(c => `<th>${c}</th>`).join('') + '</tr></thead><tbody>';
+      i += 2;
+      while (i < linhas.length && /^\s*\|/.test(linhas[i])) { h += '<tr>' + cel(linhas[i]).map(c => `<td>${c}</td>`).join('') + '</tr>'; i++; }
+      out.push(h + '</tbody></table>'); continue;
+    }
+    if (/^>\s?/.test(l)) {
+      const buf = [];
+      while (i < linhas.length && /^>\s?/.test(linhas[i])) buf.push(linhas[i++].replace(/^>\s?/, ''));
+      out.push(`<blockquote>${markdownParaHtml(buf.join('\n'))}</blockquote>`); continue;
+    }
+    if (/^\s*([-*]|\d+\.)\s+/.test(l)) {
+      const ordenada = /^\s*\d+\./.test(l), itens = [];
+      while (i < linhas.length && /^\s*([-*]|\d+\.)\s+/.test(linhas[i])) {
+        let it = linhas[i++].replace(/^\s*([-*]|\d+\.)\s+/, '');
+        while (i < linhas.length && /^\s{2,}\S/.test(linhas[i]) && !/^\s*([-*]|\d+\.)\s+/.test(linhas[i])) it += ' ' + linhas[i++].trim();
+        itens.push(`<li>${mdEmLinha(it)}</li>`);
+      }
+      out.push(ordenada ? `<ol>${itens.join('')}</ol>` : `<ul>${itens.join('')}</ul>`); continue;
+    }
+    if (/^---+\s*$/.test(l)) { out.push('<hr>'); i++; continue; }
+    if (!l.trim()) { i++; continue; }
+    const buf = [];
+    while (i < linhas.length && linhas[i].trim() && !/^(#{1,4}\s|```|>|\s*([-*]|\d+\.)\s|\s*\|)/.test(linhas[i])) buf.push(linhas[i++]);
+    if (!buf.length) buf.push(linhas[i++]);       // garante progresso (ex.: linha "|" que não é tabela)
+    out.push(`<p>${mdEmLinha(buf.join(' '))}</p>`);
+  }
+  return out.join('\n');
+}
+
+function iniciarDocs() {
+  const area = $('#doc'), indice = $('#indice-docs');
+  if (!area || !indice) return;
+  const ids = DOCUMENTOS.map(d => d.caminho.replace(/^docs\//, '').replace(/\.md$/, '').replace(/\//g, '-'));
+  const desenharIndice = (filtro = '') => {
+    const f = filtro.toLowerCase();
+    indice.innerHTML = DOCUMENTOS.map((d, k) => (!f || (d.titulo + d.texto).toLowerCase().includes(f))
+      ? `<a href="#${ids[k]}" data-k="${k}">${escHtml(d.titulo)}</a>` : '').join('');
+    marcar();
+  };
+  const marcar = () => { const id = location.hash.slice(1) || ids[0]; for (const a of indice.querySelectorAll('a')) a.classList.toggle('ativo', a.getAttribute('href') === '#' + id); };
+  const mostrar = () => {
+    let k = ids.indexOf(location.hash.slice(1)); if (k < 0) k = 0;
+    if (!DOCUMENTOS.length) { area.innerHTML = '<p>Nenhum documento embutido. Rode <code>node tools/build.mjs</code>.</p>'; return; }
+    area.innerHTML = markdownParaHtml(DOCUMENTOS[k].texto);
+    document.title = DOCUMENTOS[k].titulo + ' — Wakatta8bits';
+    marcar(); window.scrollTo(0, 0);
+  };
+  $('#busca-docs').addEventListener('input', (e) => desenharIndice(e.target.value));
+  window.addEventListener('hashchange', mostrar);
+  desenharIndice(); mostrar();
+}
+window.addEventListener('DOMContentLoaded', iniciarDocs);
+
+
+// ===== src/ide/editor.js =====
+// =============================================================================
+// Wakatta8bits — Editor de código (sem dependências, ADR-012)
+// Desenvolvido por Prof. Dr. Eduardo Wenzel Brião.
+//
+// <textarea> transparente sobre um <pre> com realce de sintaxe; coluna de
+// números de linha onde um clique liga/desliga breakpoint; marcação da linha
+// com erro e da linha em execução.
+// =============================================================================
+
+class EditorCodigo {
+  constructor(raiz, opcoes = {}) {
+    this.raiz = raiz;
+    raiz.classList.add('editor');
+    raiz.innerHTML = `<div class="gutter" aria-hidden="true"></div>
+      <div class="area"><div class="marcas"></div><pre aria-hidden="true"></pre>
+      <textarea spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Editor de código"></textarea></div>`;
+    this.gutter = raiz.querySelector('.gutter');
+    this.pre = raiz.querySelector('pre');
+    this.ta = raiz.querySelector('textarea');
+    this.marcas = raiz.querySelector('.marcas');
+    this.linguagem = 'asm';
+    this.breakpoints = new Set();     // números de linha
+    this.linhaErro = 0; this.linhaPC = 0;
+    this.funcoesLib = opcoes.funcoesLib || new Set();
+    this.aoMudar = opcoes.aoMudar || (() => {});
+    this.aoBreakpoint = opcoes.aoBreakpoint || (() => {});
+    this.ta.addEventListener('input', () => { this.linhaErro = 0; this.render(); this.aoMudar(); });
+    this.ta.addEventListener('scroll', () => this.sincronizar());
+    this.ta.addEventListener('keydown', (e) => this.teclas(e));
+    this.gutter.addEventListener('click', (e) => {
+      const d = e.target.closest('div[data-l]'); if (!d) return;
+      const l = Number(d.dataset.l);
+      if (this.breakpoints.has(l)) this.breakpoints.delete(l); else this.breakpoints.add(l);
+      this.renderGutter(); this.aoBreakpoint();
+    });
+  }
+  get valor() { return this.ta.value; }
+  set valor(v) { this.ta.value = v; this.breakpoints.clear(); this.linhaErro = 0; this.linhaPC = 0; this.render(); this.ta.scrollTop = 0; }
+  definirLinguagem(l) { this.linguagem = l; this.render(); }
+
+  teclas(e) {
+    const ta = this.ta;
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      const ini = ta.selectionStart, fim = ta.selectionEnd;
+      ta.setRangeText('    ', ini, fim, 'end');
+      this.render(); this.aoMudar();
+    } else if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
+      // mantém a indentação da linha atual
+      const ini = ta.selectionStart;
+      const linha = ta.value.slice(ta.value.lastIndexOf('\n', ini - 1) + 1, ini);
+      const ind = /^\s*/.exec(linha)[0];
+      e.preventDefault();
+      ta.setRangeText('\n' + ind, ini, ta.selectionEnd, 'end');
+      this.render(); this.aoMudar();
+    }
+  }
+
+  render() {
+    const t = this.ta.value;
+    this.pre.innerHTML = (this.linguagem === 'c' ? realcarC(t, this.funcoesLib) : realcarAsm(t)) + '\n';
+    this.renderGutter();
+    this.sincronizar();
+  }
+  renderGutter() {
+    const n = this.ta.value.split('\n').length;
+    let h = '';
+    for (let i = 1; i <= n; i++) {
+      const cls = [this.breakpoints.has(i) ? 'bp' : '', i === this.linhaErro ? 'erro' : '', i === this.linhaPC ? 'pc' : ''].join(' ').trim();
+      h += `<div data-l="${i}"${cls ? ` class="${cls}"` : ''} title="Clique para ligar/desligar breakpoint">${i}</div>`;
+    }
+    this.gutter.innerHTML = h;
+    this.renderMarcas();
+  }
+  renderMarcas() {
+    const alt = parseFloat(getComputedStyle(this.ta).lineHeight) || 20;
+    const topo = parseFloat(getComputedStyle(this.ta).paddingTop) || 0;
+    let h = '';
+    if (this.linhaErro) h += `<div class="linha-marca erro" style="top:${topo + (this.linhaErro - 1) * alt - this.ta.scrollTop}px"></div>`;
+    if (this.linhaPC) h += `<div class="linha-marca pc" style="top:${topo + (this.linhaPC - 1) * alt - this.ta.scrollTop}px"></div>`;
+    this.marcas.innerHTML = h;
+  }
+  sincronizar() {
+    this.pre.scrollTop = this.ta.scrollTop; this.pre.scrollLeft = this.ta.scrollLeft;
+    this.gutter.scrollTop = this.ta.scrollTop;
+    this.renderMarcas();
+  }
+  marcarErro(linha) { this.linhaErro = linha; this.renderGutter(); this.irPara(linha); }
+  marcarPC(linha, rolar = true) {
+    if (linha === this.linhaPC) return;
+    this.linhaPC = linha; this.renderGutter();
+    if (rolar && linha) this.irPara(linha, false);
+  }
+  irPara(linha, focar = true) {
+    if (!linha) return;
+    const alt = parseFloat(getComputedStyle(this.ta).lineHeight) || 20;
+    const y = (linha - 1) * alt;
+    if (y < this.ta.scrollTop || y > this.ta.scrollTop + this.ta.clientHeight - 2 * alt) this.ta.scrollTop = Math.max(0, y - this.ta.clientHeight / 3);
+    if (focar) {
+      const pos = this.ta.value.split('\n').slice(0, linha - 1).join('\n').length + (linha > 1 ? 1 : 0);
+      this.ta.focus(); this.ta.setSelectionRange(pos, pos);
+    }
+    this.sincronizar();
+  }
+}
+
+
+// ===== src/ide/paineis.js =====
+// =============================================================================
+// Wakatta8bits — Painéis de inspeção do hardware (depurador visual)
+// Desenvolvido por Prof. Dr. Eduardo Wenzel Brião.
+// Todos leem a máquina com machine.espiar() (sem efeitos colaterais).
+// =============================================================================
+
+
+
+
+
+const corCSS = (i) => `rgb(${PALETA_MESTRA[i * 3]},${PALETA_MESTRA[i * 3 + 1]},${PALETA_MESTRA[i * 3 + 2]})`;
+const nomeCor = (i) => `$${hex(i)} — ${NOMES_MATIZES[i >> 4]}, luminosidade ${i & 15}`;
+
+// ====================================================== mudanças do último passo
+const NOMES_FLAGS = ['N', 'V', 'I', 'Z', 'C'];
+/** Nome do dispositivo de E/S de um endereço $6000–$60FF. */
+const dispositivoES = (a) => a < 0x6040 ? 'PPU' : a < 0x6080 ? 'APU' : a < 0x6090 ? 'Entrada' : 'Sistema';
+/**
+ * Resumo do que o último Passo / Passo a passo / Passo C / Quadro alterou:
+ * registradores, flags, bytes de RAM e escritas em dispositivos de E/S.
+ */
+function resumoMudancas(ide, m) {
+  const mu = ide.mudancas;
+  if (!mu) return '';
+  const e = m.cpu.estado(), itens = [];
+  for (const r of ['A', 'X', 'Y', 'SP']) if (mu.regs[r] !== e[r]) {
+    itens.push(`<span class="item">${r}: $${hex(mu.regs[r])} <span class="seta">→</span> $${hex(e[r])}</span>`);
+  }
+  for (const f of NOMES_FLAGS) if (mu.regs[f] !== e[f]) itens.push(`<span class="item">${f}: ${mu.regs[f]} <span class="seta">→</span> ${e[f]}</span>`);
+  let k = 0;
+  for (const [a, [de, para]] of mu.mem) {
+    if (k++ >= 16) { itens.push(`<span class="item">… e mais ${mu.mem.size - 16} bytes</span>`); break; }
+    itens.push(`<span class="item">[$${hex(a, 4)}]: $${hex(de)} <span class="seta">→</span> $${hex(para)}</span>`);
+  }
+  for (const x of mu.es.slice(0, 8)) itens.push(`<span class="item">${dispositivoES(x.a)} $${hex(x.a, 4)} <span class="seta">←</span> $${hex(x.v)}</span>`);
+  return `<div class="mudancas"><b>Mudou neste passo</b>${itens.length ? itens.join('') : '<span class="item">nada além do PC</span>'}</div>`;
+}
+
+// =============================================================== CPU
+class PainelCPU {
+  constructor(raiz, ide) {
+    this.raiz = raiz; this.ide = ide; this.anterior = null;
+    raiz.innerHTML = `<div class="regs" id="cpu-regs"></div>
+      <div class="flags" id="cpu-flags" aria-label="Flags"></div>
+      <div id="cpu-mudancas"></div>
+      <div class="legenda" id="cpu-tempo"></div>
+      <h3>Próximas instruções</h3><table class="tabela" id="cpu-dis"></table>
+      <h3>Pilha ($0100 + SP+1 … $01FF)</h3><div class="hex" id="cpu-pilha"></div>
+      <h3>Últimas instruções executadas</h3><table class="tabela" id="cpu-hist"></table>`;
+  }
+  atualizar(m, simbolos) {
+    const c = m.cpu, e = c.estado();
+    const regs = [['A', e.A, 2, 'Acumulador'], ['X', e.X, 2, 'Índice X'], ['Y', e.Y, 2, 'Índice Y'], ['SP', e.SP, 2, 'Ponteiro de pilha'], ['PC', e.PC, 4, 'Contador de programa'], ['P', e.P, 2, 'Estado (flags)']];
+    // no modo passo compara com o estado ANTES do passo; executando, com a última atualização
+    const ref = this.ide.mudancas ? this.ide.mudancas.regs : this.anterior;
+    $('#cpu-regs', this.raiz).innerHTML = regs.map(([n, v, d, t]) => {
+      const mudou = ref && ref[n] !== v;
+      return `<div class="reg${mudou ? ' mudou' : ''}" title="${t}"><span>${n}</span><b>$${hex(v, d)}</b><small>${d === 2 ? v : ''}</small></div>`;
+    }).join('');
+    $('#cpu-flags', this.raiz).innerHTML = ['N', 'V', 'I', 'Z', 'C'].map(f =>
+      `<span class="flag${e[f] ? ' on' : ''}${ref && ref[f] !== undefined && ref[f] !== e[f] ? ' mudou' : ''}" title="${{ N: 'Negativo', V: 'Overflow', I: 'Interrupções mascaradas', Z: 'Zero', C: 'Carry' }[f]}">${f}=${e[f]}</span>`).join('');
+    $('#cpu-mudancas', this.raiz).innerHTML = resumoMudancas(this.ide, m);
+    $('#cpu-tempo', this.raiz).innerHTML = `Ciclos: <b>${e.cycles}</b> · Instruções: <b>${e.instructions}</b> · Quadro: <b>${m.quadro}</b> · Linha: <b>${m.linha}</b>` +
+      (e.halted ? ' · <b>CPU parada</b>' : e.waiting ? ' · dormindo (WAI)' : '');
+    this.anterior = { A: e.A, X: e.X, Y: e.Y, SP: e.SP, PC: e.PC, P: e.P };
+    const inv = {};
+    if (simbolos) for (const [k, v] of Object.entries(simbolos)) if (!k.includes('@') && !(v in inv)) inv[v] = k;
+    const dis = desmontarFaixa(a => m.espiar(a), e.PC, 12, inv);
+    $('#cpu-dis', this.raiz).innerHTML = '<tr><th>Endereço</th><th>Bytes</th><th>Instrução</th><th>Ciclos</th></tr>' + dis.map((d, i) =>
+      `<tr class="${i === 0 ? 'pc' : ''}${m.breakpoints.has(d.end) ? ' bp' : ''}"><td>${inv[d.end] ? escHtml(inv[d.end]) + ' ' : ''}$${hex(d.end, 4)}</td><td>${d.bytes.map(b => hex(b)).join(' ')}</td><td>${escHtml(d.texto)}</td><td>${d.ciclos ?? ''}</td></tr>`).join('');
+    let pilha = '';
+    const memMud = this.ide.mudancas ? this.ide.mudancas.mem : null;
+    for (let a = 0x100 + c.SP + 1; a <= 0x1FF; a++) {
+      const v = hex(m.mem[a]);
+      pilha += `$${hex(a, 4)}: ${memMud && memMud.has(a) ? `<span class="escrito">${v}</span>` : v}${a === 0x100 + c.SP + 1 ? '  ← topo' : ''}\n`;
+    }
+    $('#cpu-pilha', this.raiz).innerHTML = pilha || '(vazia — SP = $FF)';
+    const hist = m.ultimosPCs(10).reverse();
+    $('#cpu-hist', this.raiz).innerHTML = hist.map(pc => { const d = desmontarFaixa(a => m.espiar(a), pc, 1, inv)[0]; return `<tr><td>$${hex(pc, 4)}</td><td>${escHtml(d.texto)}</td></tr>`; }).join('');
+  }
+}
+
+// =============================================================== Memória
+class PainelMemoria {
+  constructor(raiz, ide) {
+    this.raiz = raiz; this.ide = ide; this.base = 0x0000; this.instantaneo = null; this.linhas = 32; this.seguir = true;
+    const atalhos = [['Pág. zero', 0x0000], ['Pilha', 0x0100], ['OAM', 0x0200], ['RAM', 0x0300], ['E/S', 0x6000], ['ROM', 0x8000], ['Vetores', 0xFFF0]];
+    raiz.innerHTML = `<div class="mem-nav"><label>Endereço <input type="text" id="mem-end" value="$0000" aria-label="Endereço inicial"></label>
+      ${atalhos.map(([n, a]) => `<button data-a="${a}">${n}</button>`).join('')}
+      <label>Linhas <select id="mem-linhas"><option>16</option><option selected>32</option><option>64</option></select></label>
+      <label title="No passo a passo, pula para a página onde a instrução escreveu"><input type="checkbox" id="mem-seguir" checked> seguir escritas</label></div>
+      <div id="mem-mudancas"></div>
+      <div class="hex" id="mem-hex"></div>
+      <p class="legenda"><span class="escrito-ex">Destaque forte</span>: bytes que o último passo escreveu · laranja claro: alterados desde a última atualização · contorno: PC · sublinhado: topo da pilha. A leitura não perturba os registradores de E/S.</p>
+      <h3>Mapa de memória</h3><table class="tabela">${MAPA.map(r => `<tr><td>$${hex(r.de, 4)}–$${hex(r.ate, 4)}</td><td><b>${r.nome}</b></td><td style="white-space:normal">${escHtml(r.d)}</td></tr>`).join('')}</table>`;
+    $$('button[data-a]', raiz).forEach(b => b.onclick = () => this.ir(Number(b.dataset.a)));
+    $('#mem-linhas', raiz).onchange = (e) => { this.linhas = Number(e.target.value); this.ir(this.base); };
+    $('#mem-seguir', raiz).onchange = (e) => { this.seguir = e.target.checked; };
+    $('#mem-end', raiz).addEventListener('change', (e) => {
+      const t = e.target.value.trim().replace(/^\$|^0x/i, '');
+      const v = parseInt(t, 16); if (!isNaN(v)) this.ir(v);
+    });
+  }
+  ir(a) { this.base = Math.max(0, Math.min(0x10000 - this.linhas * 16, a & 0xFFF0)); $('#mem-end', this.raiz).value = '$' + hex(this.base, 4); this.instantaneo = null; this.ide.atualizarPaineis(); }
+  atualizar(m) {
+    const mu = this.ide.mudancas, n = this.linhas * 16;
+    // seguir escritas: se o passo escreveu fora da janela, mostra a região da escrita
+    if (mu && this.seguir && mu.mem.size) {
+      const visivel = [...mu.mem.keys()].some(a => a >= this.base && a < this.base + n);
+      if (!visivel) {
+        const a = mu.mem.keys().next().value;
+        this.base = Math.max(0, Math.min(0x10000 - n, (a & 0xFFF0) - 0x40));
+        $('#mem-end', this.raiz).value = '$' + hex(this.base, 4); this.instantaneo = null;
+      }
+    }
+    $('#mem-mudancas', this.raiz).innerHTML = resumoMudancas(this.ide, m);
+    const linhas = [], novo = new Uint8Array(n);
+    for (let l = 0; l < this.linhas; l++) {
+      const a0 = this.base + l * 16;
+      let s = `<span class="end">$${hex(a0, 4)}</span>  `, txt = '';
+      for (let i = 0; i < 16; i++) {
+        const a = a0 + i, v = m.espiar(a); novo[l * 16 + i] = v;
+        const cls = [mu && mu.mem.has(a) ? 'escrito' : this.instantaneo && this.instantaneo[l * 16 + i] !== v ? 'mudou' : '', a === m.cpu.PC ? 'pc' : '', a === 0x100 + m.cpu.SP ? 'sp' : ''].join(' ').trim();
+        s += (cls ? `<span class="${cls}">${hex(v)}</span>` : hex(v)) + (i === 7 ? '  ' : ' ');
+        txt += v >= 32 && v < 127 ? String.fromCharCode(v) : '·';
+      }
+      linhas.push(s + ' ' + escHtml(txt));
+    }
+    this.instantaneo = novo;
+    $('#mem-hex', this.raiz).innerHTML = linhas.join('\n');
+  }
+}
+
+// =============================================================== PPU
+class PainelPPU {
+  constructor(raiz, ide) {
+    this.raiz = raiz; this.ide = ide; this.sub = 0;
+    raiz.innerHTML = `<div class="legenda" id="ppu-status"></div>
+      <h3>Tabelas de padrões (tiles) — subpaleta <select id="ppu-sub">${[0, 1, 2, 3].map(i => `<option value="${i}">${i}</option>`).join('')}</select></h3>
+      <div style="display:flex;gap:.5rem;flex-wrap:wrap">
+        <figure style="margin:0"><canvas id="ppu-pt0" width="128" height="128" class="canvas-pixel" style="width:256px"></canvas><figcaption class="legenda">Tabela 0 — fundo (tiles 0–255; 32–95 = ROM de caracteres)</figcaption></figure>
+        <figure style="margin:0"><canvas id="ppu-pt1" width="128" height="128" class="canvas-pixel" style="width:256px"></canvas><figcaption class="legenda">Tabela 1 — sprites</figcaption></figure>
+      </div>
+      <h3>Tilemap completo (64 × 60 tiles = 512 × 480 px)</h3>
+      <canvas id="ppu-mapa" width="512" height="480" class="canvas-pixel" style="width:100%;max-width:512px"></canvas>
+      <p class="legenda">O retângulo mostra a área visível (scroll). Pixels transparentes aparecem com a cor de fundo.</p>
+      <h3>OAM — 64 sprites (Y, tile, atributo, X)</h3><div style="max-height:14rem;overflow:auto"><table class="tabela" id="ppu-oam"></table></div>`;
+    $('#ppu-sub', raiz).onchange = (e) => { this.sub = Number(e.target.value); this.ide.atualizarPaineis(); };
+  }
+  desenharTabela(canvas, p, base, paleta) {
+    const ctx = canvas.getContext('2d'), img = ctx.createImageData(128, 128);
+    for (let t = 0; t < 256; t++) {
+      const tx = (t & 15) * 8, ty = (t >> 4) * 8;
+      for (let y = 0; y < 8; y++) {
+        const p0 = p.vram[base + t * 16 + y], p1 = p.vram[base + t * 16 + 8 + y];
+        for (let x = 0; x < 8; x++) {
+          const c = ((p0 >> (7 - x)) & 1) | (((p1 >> (7 - x)) & 1) << 1);
+          const ci = c ? p.vram[paleta + c] : (base ? 0x08 : p.vram[VRAM.PALETA]);
+          const k = ((ty + y) * 128 + tx + x) * 4;
+          img.data[k] = PALETA_MESTRA[ci * 3]; img.data[k + 1] = PALETA_MESTRA[ci * 3 + 1]; img.data[k + 2] = PALETA_MESTRA[ci * 3 + 2]; img.data[k + 3] = 255;
+        }
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  }
+  atualizar(m) {
+    const p = m.ppu;
+    $('#ppu-status', this.raiz).innerHTML = `PPU_CTRL=$${hex(p.ctrl)} (NMI ${p.nmiHabilitado ? 'ligada' : 'desligada'}, sprites ${p.sprites8x16 ? '8×16' : '8×8'}) · PPU_MASK=$${hex(p.mask)} (bitmap ${p.mask & 1 ? '✓' : '✗'}, fundo ${p.mask & 2 ? '✓' : '✗'}, sprites ${p.mask & 4 ? '✓' : '✗'}) · scroll (${p.scrollX}, ${p.scrollY}) · SPLIT_Y=${p.splitY} · VRAM_ADDR=$${hex(p.vaddr, 4)}`;
+    this.desenharTabela($('#ppu-pt0', this.raiz), p, 0x0000, VRAM.PALETA + this.sub * 4);
+    this.desenharTabela($('#ppu-pt1', this.raiz), p, 0x1000, VRAM.PALETA + 0x10 + this.sub * 4);
+    // tilemap
+    const cv = $('#ppu-mapa', this.raiz), ctx = cv.getContext('2d'), img = ctx.createImageData(512, 480);
+    const fundo = p.vram[VRAM.PALETA];
+    for (let wy = 0; wy < 480; wy++) for (let wx = 0; wx < 512; wx++) {
+      let c = p.pixelFundo(wx, wy); if (c < 0) c = fundo;
+      const k = (wy * 512 + wx) * 4;
+      img.data[k] = PALETA_MESTRA[c * 3]; img.data[k + 1] = PALETA_MESTRA[c * 3 + 1]; img.data[k + 2] = PALETA_MESTRA[c * 3 + 2]; img.data[k + 3] = 255;
+    }
+    ctx.putImageData(img, 0, 0);
+    ctx.strokeStyle = '#ff7a00'; ctx.lineWidth = 2;
+    for (const [dx, dy] of [[0, 0], [-512, 0], [0, -480], [-512, -480]]) ctx.strokeRect(p.scrollX + dx + 1, p.scrollY + dy + 1, 254, 238);
+    const linhas = [];
+    for (let s = 0; s < 64; s++) {
+      const o = s * 4, y = p.oam[o];
+      if (y >= 240) continue;
+      const at = p.oam[o + 2];
+      linhas.push(`<tr><td>#${s}</td><td>X=${p.oam[o + 3]}</td><td>Y=${y}</td><td>tile ${p.oam[o + 1]}</td><td>pal ${at & 3}${at & 0x20 ? ' atrás' : ''}${at & 0x40 ? ' ↔' : ''}${at & 0x80 ? ' ↕' : ''}</td></tr>`);
+    }
+    $('#ppu-oam', this.raiz).innerHTML = linhas.length ? linhas.join('') : '<tr><td>Nenhum sprite visível (Y ≥ 240 esconde o sprite).</td></tr>';
+  }
+}
+
+// =============================================================== Paleta + editor de tiles
+class PainelGraficos {
+  constructor(raiz, ide) {
+    this.raiz = raiz; this.ide = ide;
+    this.selMestra = 0x0F; this.selRam = 1;         // entrada da paleta RAM selecionada (0–31)
+    this.tile = new Uint8Array(64); this.corTile = 1;
+    raiz.innerHTML = `<h3>Paleta mestra — 256 cores (16 matizes × 16 luminosidades)</h3>
+      <div class="grade-paleta" id="g-mestra" role="listbox" aria-label="Paleta mestra"></div>
+      <p class="legenda" id="g-info"></p>
+      <h3>Paleta RAM da PPU ($3F00–$3F1F)</h3>
+      <p class="legenda">Escolha uma entrada e depois clique numa cor da paleta mestra para trocá-la (altera o hardware ao vivo). 4 subpaletas de fundo + 4 de sprite, 4 cores cada: no máximo 25 cores simultâneas no modo de tiles.</p>
+      <div class="paleta-ram" id="g-ram"></div>
+      <button id="g-exp-pal">Gerar código da paleta</button>
+      <h3>Editor de tiles 8 × 8 (2 bits por pixel)</h3>
+      <div class="editor-tile">
+        <div><div class="grade-tile" id="g-tile" aria-label="Pixels do tile"></div>
+          <div class="cores-tile" id="g-cores"></div></div>
+        <div style="display:flex;flex-direction:column;gap:.35rem">
+          <label>Tabela <select id="g-tab"><option value="0">0 — fundo</option><option value="4096">1 — sprites</option></select></label>
+          <label>Tile nº <input type="number" id="g-num" min="0" max="255" value="128" style="width:5rem"></label>
+          <button id="g-ler">Ler da VRAM</button><button id="g-gravar" class="primario">Gravar na VRAM</button>
+          <button id="g-limpar">Limpar</button><button id="g-espelhar">Espelhar ↔</button>
+        </div>
+      </div>
+      <h3>Código do tile</h3>
+      <textarea class="codigo-exportado" id="g-codigo" readonly aria-label="Código gerado"></textarea>`;
+    this.montar();
+  }
+  montar() {
+    const g = $('#g-mestra', this.raiz);
+    g.innerHTML = Array.from({ length: 256 }, (_, i) => `<div data-i="${i}" title="${nomeCor(i)}" style="background:${corCSS(i)}"></div>`).join('');
+    g.onclick = (e) => {
+      const d = e.target.closest('[data-i]'); if (!d) return;
+      this.selMestra = Number(d.dataset.i);
+      const m = this.ide.maquina;
+      m.ppu.vram[VRAM.PALETA + this.selRam] = this.selMestra;
+      this.ide.redesenharTela(); this.atualizar(m);
+    };
+    $('#g-ram', this.raiz).onclick = (e) => {
+      const d = e.target.closest('[data-r]'); if (!d) return;
+      this.selRam = Number(d.dataset.r); this.atualizar(this.ide.maquina);
+    };
+    $('#g-exp-pal', this.raiz).onclick = () => {
+      const p = this.ide.maquina.ppu, l = [];
+      for (let i = 0; i < 32; i++) l.push(`    palette_set(${i}, 0x${hex(p.vram[VRAM.PALETA + i])});`);
+      $('#g-codigo', this.raiz).value = `/* Wakatta C */\n${l.join('\n')}\n\n; Assembly: .BYTE para copiar com VRAM_DATA a partir de $3F00\n        .BYTE ${Array.from({ length: 32 }, (_, i) => '$' + hex(p.vram[VRAM.PALETA + i])).join(', ')}`;
+    };
+    const gt = $('#g-tile', this.raiz);
+    gt.innerHTML = Array.from({ length: 64 }, (_, i) => `<div data-p="${i}"></div>`).join('');
+    let pintando = false;
+    const pintar = (e) => { const d = e.target.closest('[data-p]'); if (!d) return; this.tile[Number(d.dataset.p)] = this.corTile; this.desenharTile(); };
+    gt.addEventListener('pointerdown', (e) => { pintando = true; pintar(e); });
+    gt.addEventListener('pointerover', (e) => { if (pintando) pintar(e); });
+    window.addEventListener('pointerup', () => { pintando = false; });
+    $('#g-cores', this.raiz).onclick = (e) => { const b = e.target.closest('[data-c]'); if (!b) return; this.corTile = Number(b.dataset.c); this.desenharTile(); };
+    $('#g-ler', this.raiz).onclick = () => this.lerTile();
+    $('#g-gravar', this.raiz).onclick = () => this.gravarTile();
+    $('#g-limpar', this.raiz).onclick = () => { this.tile.fill(0); this.desenharTile(); };
+    $('#g-espelhar', this.raiz).onclick = () => { for (let y = 0; y < 8; y++) this.tile.subarray(y * 8, y * 8 + 8).reverse(); this.desenharTile(); };
+  }
+  cores() {
+    const p = this.ide.maquina.ppu, tab = Number($('#g-tab', this.raiz).value);
+    const base = VRAM.PALETA + (tab ? 0x10 : 0);
+    return [0, 1, 2, 3].map(c => c === 0 && tab ? 0x08 : p.vram[base + c]);
+  }
+  lerTile() {
+    const p = this.ide.maquina.ppu, end = Number($('#g-tab', this.raiz).value) + (Number($('#g-num', this.raiz).value) & 255) * 16;
+    for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) this.tile[y * 8 + x] = ((p.vram[end + y] >> (7 - x)) & 1) | (((p.vram[end + 8 + y] >> (7 - x)) & 1) << 1);
+    this.desenharTile();
+  }
+  gravarTile() {
+    const p = this.ide.maquina.ppu, end = Number($('#g-tab', this.raiz).value) + (Number($('#g-num', this.raiz).value) & 255) * 16;
+    for (let y = 0; y < 8; y++) {
+      let a = 0, b = 0;
+      for (let x = 0; x < 8; x++) { const c = this.tile[y * 8 + x]; a = (a << 1) | (c & 1); b = (b << 1) | (c >> 1); }
+      p.vram[end + y] = a; p.vram[end + 8 + y] = b;
+    }
+    this.ide.redesenharTela(); this.ide.atualizarPaineis();
+  }
+  desenharTile() {
+    const cs = this.cores();
+    $$('#g-tile div', this.raiz).forEach((d, i) => { d.style.background = corCSS(cs[this.tile[i]]); });
+    $('#g-cores', this.raiz).innerHTML = cs.map((c, i) => `<button data-c="${i}" class="${i === this.corTile ? 'ativo' : ''}" style="background:${corCSS(c)}" title="Cor ${i}${i === 0 ? ' (transparente em sprites)' : ''}"></button>`).join('');
+    const n = Number($('#g-num', this.raiz).value) & 255, sprite = Number($('#g-tab', this.raiz).value) !== 0;
+    const texto = Array.from({ length: 8 }, (_, y) => '    "' + Array.from(this.tile.subarray(y * 8, y * 8 + 8)).join('') + '"').join('\n');
+    const bytes = [];
+    for (let y = 0; y < 8; y++) { let a = 0; for (let x = 0; x < 8; x++) a = (a << 1) | (this.tile[y * 8 + x] & 1); bytes.push(a); }
+    for (let y = 0; y < 8; y++) { let b = 0; for (let x = 0; x < 8; x++) b = (b << 1) | (this.tile[y * 8 + x] >> 1); bytes.push(b); }
+    $('#g-codigo', this.raiz).value = `/* Wakatta C */\n${sprite ? 'sprite_from_text' : 'tile_from_text'}(${n},\n${texto});\n\n; Assembly (16 bytes: plano 0 e plano 1)\n        .BYTE ${bytes.map(b => '$' + hex(b)).join(', ')}`;
+  }
+  atualizar(m) {
+    const p = m.ppu;
+    $$('#g-mestra div', this.raiz).forEach((d, i) => d.classList.toggle('sel', i === p.vram[VRAM.PALETA + this.selRam]));
+    const nomes = ['Fundo 0', 'Fundo 1', 'Fundo 2', 'Fundo 3', 'Sprite 0', 'Sprite 1', 'Sprite 2', 'Sprite 3'];
+    $('#g-ram', this.raiz).innerHTML = nomes.map((n, s) => `<div><div class="legenda" style="margin:0">${n}</div><div class="subpaleta">${[0, 1, 2, 3].map(c => {
+      const r = s * 4 + c, ci = p.vram[VRAM.PALETA + r];
+      return `<div data-r="${r}" class="${r === this.selRam ? 'sel' : ''}" title="$${hex(VRAM.PALETA + r, 4)} = $${hex(ci)}" style="background:${corCSS(ci)}"></div>`;
+    }).join('')}</div></div>`).join('');
+    const ci = p.vram[VRAM.PALETA + this.selRam];
+    $('#g-info', this.raiz).textContent = `Entrada selecionada: $${hex(VRAM.PALETA + this.selRam, 4)} → cor ${nomeCor(ci)} (RGB ${PALETA_MESTRA[ci * 3]}, ${PALETA_MESTRA[ci * 3 + 1]}, ${PALETA_MESTRA[ci * 3 + 2]})`;
+    this.desenharTile();
+  }
+}
+
+// =============================================================== Áudio
+class PainelAudio {
+  constructor(raiz, ide) {
+    this.raiz = raiz; this.ide = ide; this.ultimo = null;
+    raiz.innerHTML = `<p class="legenda" id="au-estado"></p><div class="canais" id="au-canais"></div>
+      <h3>Forma de onda da saída (último quadro)</h3><canvas id="au-onda" width="600" height="90" style="width:100%;height:90px;background:var(--cod-bg);border-radius:6px"></canvas>
+      <p class="legenda">O som é sintetizado pela APU a partir dos registradores ($6040–$6061). Nenhum arquivo de áudio é usado.</p>`;
+  }
+  atualizar(m) {
+    const a = m.apu;
+    $('#au-estado', this.raiz).innerHTML = `ENABLE=$${hex(a.enable)} · MASTER=${a.master}/15 · taxa ${a.taxa} Hz · áudio do navegador: <b>${this.ide.audio.ativo ? 'ativo' : 'desativado (clique em "Som")'}</b>`;
+    $('#au-canais', this.raiz).innerHTML = a.canais.map((c, i) => `<div class="canal${c.ativo && c.vol ? ' tocando' : ''}"><b>${NOMES_CANAIS[i]}</b> <small>$${hex(0x6040 + i * 8, 4)}</small><br>
+      ${c.ativo ? 'tocando' : 'parado'} · ${c.freq} Hz${i < 2 ? ` · duty ${[12.5, 25, 50, 75][c.ctrl >> 6]}%` : ''}${i === 3 && c.ctrl & 0x20 ? ' · curto' : ''}
+      <div class="medidor" title="volume ${c.vol}/15"><i style="width:${c.vol / 15 * 100}%"></i></div>
+      <small>volume ${c.vol} · duração ${c.length ? c.contLen + '/' + c.length + ' quadros' : '∞'}${c.ctrl & 0x10 ? ' · envelope' : ''}</small></div>`).join('');
+    const cv = $('#au-onda', this.raiz), ctx = cv.getContext('2d');
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    const s = this.ultimo;
+    ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--acento'); ctx.lineWidth = 1.5; ctx.beginPath();
+    if (s) for (let x = 0; x < cv.width; x++) { const v = s[Math.floor(x / cv.width * s.length)] || 0; const y = cv.height / 2 - v * cv.height * 1.6; x ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
+    else { ctx.moveTo(0, cv.height / 2); ctx.lineTo(cv.width, cv.height / 2); }
+    ctx.stroke();
+  }
+}
+
+// =============================================================== Hardware (diagrama didático)
+class PainelHardware {
+  constructor(raiz, ide) {
+    this.raiz = raiz; this.ide = ide;
+    raiz.innerHTML = `<div class="diagrama"><svg viewBox="0 0 620 300" role="img" aria-label="Diagrama de blocos da Wakatta8bits">
+      <rect class="bloco" id="hw-cpu" x="20" y="20" width="170" height="120" rx="10"/>
+      <text x="35" y="44">CPU 8 bits</text>
+      <text class="peq" id="hw-regs1" x="35" y="68"></text><text class="peq" id="hw-regs2" x="35" y="88"></text>
+      <text class="peq" id="hw-regs3" x="35" y="108"></text><text class="peq" id="hw-regs4" x="35" y="128"></text>
+      <path class="barramento" id="hw-bus" d="M190 80 H600 M260 80 V170 M360 80 V170 M460 80 V170 M560 80 V170 M110 140 V170"/>
+      <text class="peq" x="240" y="70">barramento de endereços (16 bits) + dados (8 bits)</text>
+      <rect class="bloco" id="hw-ram" x="20" y="170" width="160" height="100" rx="10"/><text x="35" y="194">Memória</text>
+      <text class="peq" x="35" y="214">RAM $0000–$5FFF</text><text class="peq" x="35" y="232">ROM $8000–$FFFF</text><text class="peq" x="35" y="250" id="hw-mem"></text>
+      <rect class="bloco" id="hw-ppu" x="210" y="170" width="95" height="100" rx="10"/><text x="225" y="194">PPU</text><text class="peq" x="220" y="214">$6000–$603F</text><text class="peq" x="220" y="232">vídeo</text>
+      <rect class="bloco" id="hw-apu" x="315" y="170" width="95" height="100" rx="10"/><text x="330" y="194">APU</text><text class="peq" x="325" y="214">$6040–$607F</text><text class="peq" x="325" y="232">som</text>
+      <rect class="bloco" id="hw-ent" x="420" y="170" width="95" height="100" rx="10"/><text x="430" y="194">Entrada</text><text class="peq" x="430" y="214">$6080–$608F</text><text class="peq" x="430" y="232">controles</text>
+      <rect class="bloco" id="hw-sis" x="525" y="170" width="85" height="100" rx="10"/><text x="535" y="194">Sistema</text><text class="peq" x="533" y="214">$6090–$60FF</text><text class="peq" x="533" y="232">tempo, RNG</text>
+    </svg></div>
+    <h3>Acessos ao barramento na última instrução executada com "Passo"</h3>
+    <table class="tabela" id="hw-rastro"></table>
+    <p class="legenda">Cada linha é um ciclo de barramento: a CPU coloca um endereço e lê ou escreve um byte. Os blocos destacados no diagrama são os dispositivos que responderam. A busca da instrução (opcode e operandos) também é leitura de memória.</p>`;
+  }
+  dispositivo(a) {
+    if (a < 0x6000 || a >= 0x8000) return 'ram';
+    if (a < 0x6040) return 'ppu'; if (a < 0x6080) return 'apu'; if (a < 0x6090) return 'ent'; if (a <= 0x60FF) return 'sis';
+    return 'ram';
+  }
+  atualizar(m) {
+    const c = m.cpu;
+    $('#hw-regs1', this.raiz).textContent = `A=$${hex(c.A)}  X=$${hex(c.X)}  Y=$${hex(c.Y)}`;
+    $('#hw-regs2', this.raiz).textContent = `PC=$${hex(c.PC, 4)}  SP=$${hex(c.SP)}`;
+    $('#hw-regs3', this.raiz).textContent = `P=${['N', 'V', '-', '-', '-', 'I', 'Z', 'C'].map((f, i) => (c.P >> (7 - i)) & 1 ? f : '·').join('')}`;
+    $('#hw-regs4', this.raiz).textContent = `ciclos ${c.cycles}`;
+    const r = m.rastro || [];
+    const ativos = new Set(r.map(x => this.dispositivo(x.a)));
+    for (const d of ['ram', 'ppu', 'apu', 'ent', 'sis']) $('#hw-' + d, this.raiz).classList.toggle('ativo', ativos.has(d));
+    $('#hw-cpu', this.raiz).classList.toggle('ativo', r.length > 0);
+    $('#hw-bus', this.raiz).classList.toggle('ativo', r.length > 0);
+    $('#hw-mem', this.raiz).textContent = r.length ? `último: $${hex(r[r.length - 1].a, 4)}` : '';
+    const nomes = { ram: 'Memória', ppu: 'PPU', apu: 'APU', ent: 'Entrada', sis: 'Sistema' };
+    $('#hw-rastro', this.raiz).innerHTML = r.length
+      ? '<tr><th>#</th><th>Operação</th><th>Endereço</th><th>Dado</th><th>Dispositivo</th></tr>' + r.map((x, i) => `<tr><td>${i + 1}</td><td>${x.w ? 'ESCRITA' : 'leitura'}</td><td>$${hex(x.a, 4)}</td><td>$${hex(x.v)}</td><td>${nomes[this.dispositivo(x.a)]}</td></tr>`).join('')
+      : '<tr><td>Use o botão "Passo" para ver os acessos de uma instrução.</td></tr>';
+  }
+}
+
+
+// ===== src/ide/util.js =====
+// =============================================================================
+// Wakatta8bits — Utilitários da interface: tema, fonte, armazenamento, realce
+// Desenvolvido por Prof. Dr. Eduardo Wenzel Brião.
+// =============================================================================
+
+const $ = (sel, raiz = document) => raiz.querySelector(sel);
+const $$ = (sel, raiz = document) => [...raiz.querySelectorAll(sel)];
+const escHtml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+/** localStorage protegido (pode falhar em janela anônima ou ser bloqueado). */
+const guardar = {
+  ler(chave, padrao = null) { try { const v = localStorage.getItem(chave); return v === null ? padrao : JSON.parse(v); } catch (_) { return padrao; } },
+  gravar(chave, valor) { try { localStorage.setItem(chave, JSON.stringify(valor)); return true; } catch (_) { return false; } },
+};
+
+// --------------------------------------------------------------- tema e fonte (ADR-010)
+const ESCALAS = [0.8, 0.9, 1, 1.12, 1.25, 1.4, 1.6, 1.8];
+
+function aplicarPreferencias() {
+  const tema = guardar.ler('wakatta.tema', 'claro');
+  document.documentElement.dataset.tema = tema === 'escuro' ? 'escuro' : 'claro';
+  const esc = guardar.ler('wakatta.escala', 1);
+  document.documentElement.style.setProperty('--escala', ESCALAS.includes(esc) ? esc : 1);
+}
+
+/** Liga os botões de tema e de tamanho de fonte presentes na página. */
+function ligarAcessibilidade() {
+  aplicarPreferencias();
+  const btTema = $('#bt-tema');
+  const atualizar = () => {
+    const escuro = document.documentElement.dataset.tema === 'escuro';
+    if (btTema) {
+      btTema.textContent = escuro ? '☀ Claro' : '☾ Escuro';
+      btTema.title = escuro ? 'Mudar para o tema claro' : 'Mudar para o tema escuro';
+      btTema.setAttribute('aria-pressed', String(escuro));
+    }
+    const esc = Number(getComputedStyle(document.documentElement).getPropertyValue('--escala')) || 1;
+    const rot = $('#rot-escala'); if (rot) rot.textContent = Math.round(esc * 100) + '%';
+  };
+  if (btTema) btTema.onclick = () => {
+    const novo = document.documentElement.dataset.tema === 'escuro' ? 'claro' : 'escuro';
+    document.documentElement.dataset.tema = novo;
+    guardar.gravar('wakatta.tema', novo);
+    atualizar();
+  };
+  const mudarEscala = (d) => {
+    const atual = Number(getComputedStyle(document.documentElement).getPropertyValue('--escala')) || 1;
+    let i = ESCALAS.findIndex(x => Math.abs(x - atual) < 0.01); if (i < 0) i = 2;
+    i = Math.max(0, Math.min(ESCALAS.length - 1, i + d));
+    document.documentElement.style.setProperty('--escala', ESCALAS[i]);
+    guardar.gravar('wakatta.escala', ESCALAS[i]);
+    atualizar();
+    window.dispatchEvent(new Event('resize'));
+  };
+  const menos = $('#bt-fonte-menos'), mais = $('#bt-fonte-mais');
+  if (menos) menos.onclick = () => mudarEscala(-1);
+  if (mais) mais.onclick = () => mudarEscala(1);
+  atualizar();
+}
+
+/** Baixa um arquivo de texto. */
+function baixar(nome, texto) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([texto], { type: 'text/plain;charset=utf-8' }));
+  a.download = nome;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+// --------------------------------------------------------------- realce de sintaxe
+const PAL_C_CHAVE = new Set(['if', 'else', 'while', 'do', 'for', 'return', 'break', 'continue', 'sizeof', 'asm', 'static', 'const', 'volatile', 'switch', 'case', 'default', 'typedef']);
+const PAL_C_TIPO = new Set(['int', 'char', 'void', 'unsigned', 'signed', 'struct', 'enum']);
+const MN = new Set([...Object.keys(MNEMONICOS), ...Object.keys(APELIDOS)]);
+
+function span(cls, txt) { return `<span class="${cls}">${escHtml(txt)}</span>`; }
+
+function realcarAsm(texto) {
+  return texto.split('\n').map((linha) => {
+    let out = '', i = 0;
+    const re = /(;.*|\/\/.*)|("(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])')|(\$[0-9A-Fa-f]+|0[xX][0-9A-Fa-f]+|%[01]+|\b\d+\b)|(@?[A-Za-z_.][\w.@]*:?)|(\s+)|(.)/g;
+    let m, primeiraPalavra = true;
+    while ((m = re.exec(linha))) {
+      const [t] = m;
+      if (m[1]) out += span('tk-com', t);
+      else if (m[2]) out += span('tk-str', t);
+      else if (m[3]) out += span('tk-num', t);
+      else if (m[4]) {
+        if (t.endsWith(':')) out += span('tk-rot', t);
+        else if (t[0] === '.') out += span('tk-dir', t);
+        else if (primeiraPalavra && MN.has(t.toUpperCase())) out += span('tk-mn', t);
+        else if (t in REG) out += span('tk-tipo', t);
+        else out += escHtml(t);
+        if (!t.endsWith(':')) primeiraPalavra = false;
+      } else out += escHtml(t);
+      i += t.length;
+    }
+    return out;
+  }).join('\n');
+}
+
+function realcarC(texto, funcoesLib = new Set()) {
+  let out = '';
+  const re = /(\/\*[\s\S]*?(?:\*\/|(?![\s\S]))|\/\/[^\n]*)|(^[ \t]*#[^\n]*)|("(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?)|(\b0[xX][0-9a-fA-F]+\b|\b\d+\b)|([A-Za-z_]\w*)|([\s\S])/gm;
+  let m;
+  while ((m = re.exec(texto))) {
+    const [t] = m;
+    if (m[1]) out += span('tk-com', t);
+    else if (m[2]) out += span('tk-pp', t);
+    else if (m[3]) out += span('tk-str', t);
+    else if (m[4]) out += span('tk-num', t);
+    else if (m[5]) {
+      if (PAL_C_TIPO.has(t)) out += span('tk-tipo', t);
+      else if (PAL_C_CHAVE.has(t)) out += span('tk-chave', t);
+      else if (funcoesLib.has(t)) out += span('tk-fun', t);
+      else if (/^[A-Z][A-Z0-9_]+$/.test(t)) out += span('tk-num', t);
+      else out += escHtml(t);
+    } else out += escHtml(t);
+  }
+  return out;
+}
+
+
+// ===== src/ide/main.js =====
+// =============================================================================
+// Wakatta8bits — IDE (controlador principal)
+// Desenvolvido por Prof. Dr. Eduardo Wenzel Brião.
+//
+// Liga editor, compilador/assembler, máquina virtual, adaptadores do navegador
+// e painéis. A lógica de qualquer programa ou jogo roda DENTRO da máquina
+// virtual — este arquivo só controla a execução e mostra o estado.
+// =============================================================================
+
+
+
+
+
+
+
+
+
+const MODOS_IDE = {
+  hardware: { nome: 'Hardware', ling: 'asm', aba: 'hardware', dica: 'Explore a máquina: execute passo a passo e observe o barramento, os registradores e a memória.' },
+  assembly: { nome: 'Assembly', ling: 'asm', aba: 'cpu', dica: 'Programe a CPU diretamente. Compile (Ctrl+Enter) e depois Execute (F5) ou siga Passo a passo.' },
+  c: { nome: 'C', ling: 'c', aba: 'asmgerado', dica: 'Wakatta C: compare cada linha de C com o Assembly gerado.' },
+  jogos: { nome: 'Jogos', ling: 'c', aba: 'cpu', dica: 'Jogos escritos em Wakatta C. Compile, clique em ▶ Executar e depois na tela para jogar.' },
+};
+const MODELO_ASM = `; Novo programa em Assembly da Wakatta8bits
+inicio:
+        LDA #'O'
+        STA CONSOLE_CHAR
+        LDA #'K'
+        STA CONSOLE_CHAR
+        HLT
+`;
+const MODELO_C = `#include <wakatta.h>
+
+int main() {
+    println("Ola, Wakatta8bits!");
+    return 0;
+}
+`;
+const FUNCOES_LIB = new Set([...BIBLIOTECA['wakatta.h'].matchAll(/^\w[\w\s*]*?\b(\w+)\s*\(/gm)].map(m => m[1]));
+
+class IDE {
+  constructor() {
+    this.maquina = new Machine();
+    this.programa = null;        // resultado da montagem
+    this.compilacao = null;      // resultado do compilador C (se houver)
+    this.rodando = false;
+    this.velocidade = 1;
+    this.modo = guardar.ler('wakatta.modo', 'c');
+    if (!MODOS_IDE[this.modo]) this.modo = 'c';
+    this.video = new Video($('#tela'));
+    this.audio = new SaidaAudio();
+    this.controles = new Controles(window, (ch) => this.maquina.entrada.digitar(ch));
+    this.controles.ativo = () => this.rodando;
+    this.controles.ligarJoystick($('#joystick'));
+    ligarDialogoTeclas(this.controles);
+    this.editor = new EditorCodigo($('#editor'), {
+      funcoesLib: FUNCOES_LIB,
+      aoMudar: () => this.agendarAutosave(),
+      aoBreakpoint: () => this.sincronizarBreakpoints(),
+    });
+    this.paineis = {
+      cpu: new PainelCPU($('#aba-cpu'), this),
+      memoria: new PainelMemoria($('#aba-memoria'), this),
+      ppu: new PainelPPU($('#aba-ppu'), this),
+      graficos: new PainelGraficos($('#aba-graficos'), this),
+      audio: new PainelAudio($('#aba-audio'), this),
+      hardware: new PainelHardware($('#aba-hardware'), this),
+    };
+    this.abaAtiva = 'cpu';
+    this.maquina.aoConsole = (t) => this.escreverConsole(t);
+    this.maquina.aoAudio = (s) => { this.audio.tocar(s); this.paineis.audio.ultimo = s; };
+    this.ritmo = guardar.ler('wakatta.ritmo', 4);
+    this.animando = null;          // temporizador do "Passo a passo" automático
+    this.mudancas = null;          // o que o último passo alterou (registradores, memória, E/S)
+    this.fonteCompilada = null;    // texto que gerou o programa carregado
+    this.ligarInterface();
+    $('#sel-ritmo').value = String(this.ritmo);
+    this.aplicarLayout(guardar.ler('wakatta.layout.amplo', true));
+    this.trocarModo(this.modo, true);
+    this.laco = this.laco.bind(this);
+    requestAnimationFrame(this.laco);
+  }
+
+  // ------------------------------------------------------------ interface
+  ligarInterface() {
+    $$('.modos button').forEach(b => b.onclick = () => this.trocarModo(b.dataset.modo));
+    $$('.abas [data-aba]').forEach(b => b.onclick = () => this.mostrarAba(b.dataset.aba));
+    $$('.abas-saida [data-saida]').forEach(b => b.onclick = () => this.mostrarAbaSaida(b.dataset.saida));
+    $('#bt-executar').onclick = () => this.executarOuPausar();
+    $('#bt-montar').onclick = () => this.construir();
+    $('#bt-passo').onclick = () => this.passo();
+    $('#bt-animar').onclick = () => this.alternarAnimacao();
+    $('#sel-ritmo').onchange = (e) => { this.ritmo = Number(e.target.value); guardar.gravar('wakatta.ritmo', this.ritmo); if (this.animando) { this.pararAnimacao(); this.iniciarAnimacao(); } };
+    $('#bt-ampliar').onclick = () => this.alternarLayout();
+    $('#bt-passo-c').onclick = () => this.passoC();
+    $('#bt-quadro').onclick = () => this.quadro();
+    $('#bt-reset').onclick = () => this.reiniciar();
+    $('#bt-som').onclick = () => this.alternarSom();
+    $('#sel-velocidade').onchange = (e) => { this.velocidade = Number(e.target.value); };
+    $('#sel-exemplo').onchange = (e) => { if (e.target.value !== '') this.abrirExemplo(Number(e.target.value)); };
+    $('#bt-novo').onclick = () => { if (confirmarDescarte(this)) { this.editor.valor = this.ling() === 'c' ? MODELO_C : MODELO_ASM; this.nomeArquivo = null; this.agendarAutosave(); } };
+    $('#bt-salvar').onclick = () => baixar(this.nomeArquivo || (this.ling() === 'c' ? 'programa.c' : 'programa.asm'), this.editor.valor);
+    $('#bt-abrir').onclick = () => $('#arquivo').click();
+    $('#arquivo').onchange = (e) => this.abrirArquivo(e.target.files[0]);
+    $('#bt-exportar').onclick = () => this.exportarProjeto();
+    $('#bt-joystick').onclick = () => { $('#joystick').classList.toggle('visivel'); };
+    $('#bt-tela-cheia').onclick = () => { const t = $('#tela'); (t.requestFullscreen || t.webkitRequestFullscreen || (() => {})).call(t); };
+    $('#bt-limpar-console').onclick = () => { $('#console').textContent = ''; };
+    $('#tela').onclick = () => { $('#tela').focus(); if (!this.audio.ativo) this.alternarSom(); };
+    document.addEventListener('keydown', (e) => {
+      if (e.ctrlKey && e.key === 'Enter') { e.preventDefault(); this.construir(); }
+      else if (e.key === 'F5') { e.preventDefault(); this.executarOuPausar(); }
+      else if (e.key === 'F10') { e.preventDefault(); this.passo(); }
+      else if (e.key === 'F8') { e.preventDefault(); this.alternarAnimacao(); }
+      else if (e.key === 'F11') { e.preventDefault(); this.passoC(); }
+      else if (e.ctrlKey && e.key.toLowerCase() === 's') { e.preventDefault(); $('#bt-salvar').click(); }
+    });
+    $('#erros').addEventListener('click', (e) => { const l = e.target.closest('[data-linha]'); if (l) this.editor.marcarErro(Number(l.dataset.linha)); });
+    $('#asm-gerado').addEventListener('click', (e) => { const l = e.target.closest('[data-cl]'); if (l) this.editor.irPara(Number(l.dataset.cl)); });
+  }
+
+  ling() { return MODOS_IDE[this.modo].ling; }
+
+  trocarModo(modo, inicial = false) {
+    if (!inicial) this.salvarAgora();
+    this.pausar();
+    this.modo = modo; guardar.gravar('wakatta.modo', modo);
+    $$('.modos button').forEach(b => { b.classList.toggle('ativo', b.dataset.modo === modo); b.setAttribute('aria-pressed', String(b.dataset.modo === modo)); });
+    $('#dica-modo').textContent = MODOS_IDE[modo].dica;
+    this.editor.definirLinguagem(this.ling());
+    $('#bt-passo-c').hidden = this.ling() !== 'c';
+    $('#aba-bt-asmgerado').hidden = this.ling() !== 'c';
+    // lista de exemplos do modo
+    const sel = $('#sel-exemplo');
+    const lista = EXEMPLOS.map((e, i) => ({ e, i })).filter(({ e }) => e.modo === modo);
+    sel.innerHTML = `<option value="">— ${modo === 'jogos' ? 'Jogos' : 'Exemplos'} (${lista.length}) —</option>` +
+      lista.map(({ e, i }) => `<option value="${i}">${escHtml(e.titulo)}</option>`).join('');
+    const salvo = guardar.ler('wakatta.codigo.' + modo, null);
+    if (salvo && salvo.texto) { this.editor.valor = salvo.texto; this.nomeArquivo = salvo.nome || null; }
+    else if (lista.length) this.abrirExemplo(lista[0].i, false);
+    else this.editor.valor = this.ling() === 'c' ? MODELO_C : MODELO_ASM;
+    this.mostrarAba(MODOS_IDE[modo].aba === 'asmgerado' && this.ling() !== 'c' ? 'cpu' : MODOS_IDE[modo].aba);
+    $('#joystick').classList.toggle('visivel', modo === 'jogos' && matchMedia('(pointer: coarse)').matches);
+    this.construir();
+  }
+
+  mostrarAba(aba) {
+    this.abaAtiva = aba;
+    $$('.abas [data-aba]').forEach(b => { b.classList.toggle('ativo', b.dataset.aba === aba); b.setAttribute('aria-selected', String(b.dataset.aba === aba)); });
+    $$('.conteudo-aba.insp').forEach(c => c.classList.toggle('ativo', c.id === 'aba-' + aba));
+    this.atualizarPaineis();
+  }
+
+  abrirExemplo(i, construir = true) {
+    const e = EXEMPLOS[i];
+    this.editor.valor = e.texto;
+    this.nomeArquivo = e.caminho.split('/').pop();
+    $('#sel-exemplo').value = String(i);
+    this.salvarAgora();
+    if (construir) this.construir();
+  }
+
+  abrirArquivo(arq) {
+    if (!arq) return;
+    const r = new FileReader();
+    r.onload = () => {
+      const t = String(r.result);
+      if (arq.name.endsWith('.json')) {
+        try {
+          const p = JSON.parse(t);
+          if (p.formato !== 'wakatta8bits-projeto') throw new Error('arquivo não é um projeto Wakatta8bits');
+          if (MODOS_IDE[p.modo]) this.trocarModo(p.modo);
+          this.editor.valor = p.codigo; this.nomeArquivo = p.nome;
+        } catch (err) { this.mostrarErros(`<span class="erro">Não foi possível abrir o projeto: ${escHtml(err.message)}</span>`); return; }
+      } else {
+        const ehC = /\.(c|h)$/i.test(arq.name);
+        if (ehC !== (this.ling() === 'c')) this.trocarModo(ehC ? 'c' : 'assembly');
+        this.editor.valor = t; this.nomeArquivo = arq.name;
+      }
+      this.salvarAgora(); this.construir();
+    };
+    r.readAsText(arq);
+    $('#arquivo').value = '';
+  }
+
+  exportarProjeto() {
+    const p = { formato: 'wakatta8bits-projeto', versao: 1, modo: this.modo, nome: this.nomeArquivo || (this.ling() === 'c' ? 'programa.c' : 'programa.asm'), codigo: this.editor.valor, data: new Date().toISOString() };
+    baixar((p.nome.replace(/\.\w+$/, '') || 'projeto') + '.wakatta.json', JSON.stringify(p, null, 2));
+  }
+
+  agendarAutosave() { clearTimeout(this.tAuto); this.tAuto = setTimeout(() => this.salvarAgora(), 600); }
+  salvarAgora() { guardar.gravar('wakatta.codigo.' + this.modo, { texto: this.editor.valor, nome: this.nomeArquivo }); }
+
+  // ------------------------------------------------------------ construção
+  /**
+   * Compila (C) ou monta (Assembly) e carrega na máquina — SEM executar.
+   * A execução só começa com ▶ Executar, Passo, Passo a passo, Passo C ou Quadro.
+   */
+  construir() {
+    this.pararAnimacao();
+    this.pausar();
+    this.audio.limpar();
+    this.mudancas = null;
+    const fonte = this.editor.valor;
+    this.compilacao = null;
+    $('#console').textContent = '';
+    const t0 = performance.now();
+    try {
+      if (this.ling() === 'c') {
+        this.compilacao = compilarC(fonte);
+        this.programa = this.compilacao.programa;
+      } else {
+        this.programa = montar(fonte);
+      }
+    } catch (e) {
+      this.programa = null;
+      if (e instanceof ErroC) {
+        this.mostrarErros(`<span class="erro clicavel" data-linha="${e.arquivo === 'programa.c' ? e.linha : 0}">${escHtml(e.message)}</span>`);
+        if (e.arquivo === 'programa.c') this.editor.marcarErro(e.linha);
+      } else if (e instanceof ErroMontagem) {
+        this.mostrarErros(e.erros.map(x => `<span class="erro clicavel" data-linha="${x.linha}">linha ${x.linha}:${x.coluna}: ${escHtml(x.msg)}</span>`).join('\n'));
+        this.editor.marcarErro(e.erros[0].linha);
+      } else {
+        this.mostrarErros(`<span class="erro">${escHtml(e.message)}</span>`);
+        console.error(e);
+      }
+      this.fonteCompilada = null;
+      this.atualizarEstado('erro de compilação');
+      return false;
+    }
+    const ms = (performance.now() - t0).toFixed(0);
+    this.editor.marcarErro(0);
+    this.maquina.carregar(this.programa);
+    this.sincronizarBreakpoints();
+    const c = this.compilacao;
+    this.mostrarErros(`<span class="ok">✓ ${c ? 'Compilado' : 'Montado'} em ${ms} ms — ${this.programa.size} bytes de ROM` +
+      (c ? `, ${c.ramUsada} bytes de RAM global, funções: ${c.funcoes.length}` : '') + '.</span>' +
+      (c ? '' : `\nPonto de entrada: $${hex(this.programa.entry ?? 0x8000, 4)}.`));
+    this.fonteCompilada = fonte;
+    this.mostrarAssembly();
+    this.redesenharTela();
+    this.editor.marcarPC(0);
+    this.atualizarPaineis();
+    this.atualizarEstado('compilado — clique em ▶ Executar ou em Passo');
+    return true;
+  }
+
+  mostrarErros(html) { $('#erros').innerHTML = html; if (/class="erro/.test(html)) this.mostrarAbaSaida('erros'); }
+  mostrarAbaSaida(qual) {
+    $$('.abas-saida button').forEach(b => b.classList.toggle('ativo', b.dataset.saida === qual));
+    $$('.saida-conteudo').forEach(c => c.classList.toggle('ativo', c.id === qual + '-caixa'));
+  }
+
+  /** Assembly gerado (C) com links para a linha de C; ou listagem (Assembly). */
+  mostrarAssembly() {
+    const alvo = $('#asm-gerado');
+    if (this.compilacao) {
+      let linhaC = 0;
+      alvo.innerHTML = this.compilacao.assembly.split('\n').map(l => {
+        const m = /^\s*\.LINE\s+(\d+)/.exec(l);
+        if (m) { linhaC = Number(m[1]); return `<span class="tk-com clicavel" data-cl="${linhaC}">; ── linha ${linhaC} do C ──</span>`; }
+        return escHtml(l);
+      }).join('\n');
+    } else alvo.textContent = '';
+    $('#listagem').textContent = this.programa ? formatarListagem(this.programa.listing) : '';
+  }
+
+  /** Converte linhas do editor com breakpoint em endereços. */
+  sincronizarBreakpoints() {
+    const m = this.maquina; m.breakpoints.clear();
+    if (!this.programa) return;
+    const mapa = this.compilacao ? this.programa.cLineMap : this.programa.lineMap;
+    const primeiro = new Map();
+    for (const [end, l] of Object.entries(mapa)) { const a = Number(end); if (!primeiro.has(l) || a < primeiro.get(l)) primeiro.set(l, a); }
+    for (const l of this.editor.breakpoints) if (primeiro.has(l)) m.breakpoints.add(primeiro.get(l));
+    this.atualizarPaineis();
+  }
+
+  linhaDoPC() {
+    if (!this.programa) return 0;
+    const mapa = this.compilacao ? this.programa.cLineMap : this.programa.lineMap;
+    return mapa[this.maquina.cpu.PC] || 0;
+  }
+
+  // ------------------------------------------------------------ execução
+  executarOuPausar() { if (this.rodando) this.pausar(); else this.executar(); }
+  /** Garante um programa carregado e atualizado com o editor (recompila se o texto mudou). */
+  programaPronto() {
+    if (this.programa && this.fonteCompilada === this.editor.valor) return true;
+    return this.construir();
+  }
+  executar() {
+    this.pararAnimacao();
+    if (!this.programaPronto()) return;
+    if (this.maquina.cpu.halted) this.maquina.reset();
+    this.mudancas = null;
+    this.rodando = true; this.acumulado = 0; this.ultimoT = performance.now();
+    this.maquina.rastrear = false;
+    this.editor.marcarPC(0);
+    $('#bt-executar').innerHTML = '⏸ Pausar'; $('#bt-executar').classList.remove('primario');
+    this.atualizarEstado('executando');
+    $('#tela').focus({ preventScroll: true });
+  }
+  pausar() {
+    if (!this.rodando) return;
+    this.rodando = false;
+    $('#bt-executar').innerHTML = '▶ Executar'; $('#bt-executar').classList.add('primario');
+    this.audio.limpar();
+    this.editor.marcarPC(this.linhaDoPC());
+    this.atualizarEstado('pausado');
+    this.atualizarPaineis();
+  }
+  reiniciar() {
+    const estava = this.rodando; this.pararAnimacao(); this.pausar();
+    if (!this.programa) return;
+    this.maquina.reset(); $('#console').textContent = ''; this.mudancas = null; this.audio.limpar();
+    this.redesenharTela(); this.editor.marcarPC(this.linhaDoPC());
+    this.atualizarPaineis(); this.atualizarEstado('reiniciado');
+    if (estava) this.executar();
+  }
+
+  tratarParada(r) {
+    if (!r || r.tipo === 'quadro') return false;
+    this.pararAnimacao();
+    this.pausar();
+    const m = this.maquina;
+    const txt = { hlt: 'Programa terminou (HLT).', brk: `BRK em $${hex(m.cpu.PC, 4)} — continue com Executar.`, breakpoint: r.msg, erro: 'Erro de execução: ' + r.msg }[r.tipo] || r.msg;
+    this.atualizarEstado(txt);
+    if (r.tipo === 'erro') { this.mostrarErros(`<span class="erro">${escHtml(txt)}</span>`); }
+    this.editor.marcarPC(this.linhaDoPC());
+    this.atualizarPaineis();
+    return true;
+  }
+
+  laco(t) {
+    requestAnimationFrame(this.laco);
+    if (this.rodando) {
+      this.acumulado += Math.min(100, t - this.ultimoT) * this.velocidade;
+      this.ultimoT = t;
+      const ms = 1000 / TEMPO.QUADROS_POR_SEGUNDO;
+      let n = 0;
+      while (this.acumulado >= ms && n < 8) {
+        this.acumulado -= ms; n++;
+        this.maquina.entrada.definir(0, this.controles.estado());
+        const r = this.maquina.executarQuadro();
+        if (this.tratarParada(r)) break;
+      }
+      if (n) {
+        this.redesenharTela();
+        if (!this.ultimoPainel || t - this.ultimoPainel > 250) { this.ultimoPainel = t; this.atualizarPaineis(); this.atualizarEstado('executando'); }
+      }
+    }
+    this.verificarAvisos();
+  }
+
+  // ------------------------------------------------------------ depuração
+  /** Fotografa memória e registradores antes de um passo/quadro. */
+  capturar() { const m = this.maquina; this.antes = { mem: m.mem.slice(0, 0x6000), regs: m.cpu.estado() }; }
+  /** Compara com a fotografia: o que mudou fica destacado nos painéis CPU e Memória. */
+  registrarMudancas() {
+    const m = this.maquina, a = this.antes;
+    if (!a) return;
+    const mem = new Map();
+    for (let i = 0; i < 0x6000; i++) if (a.mem[i] !== m.mem[i]) mem.set(i, [a.mem[i], m.mem[i]]);
+    const es = (m.rastro || []).filter(x => x.w && x.a >= 0x6000 && x.a <= 0x60FF);
+    this.mudancas = { regs: a.regs, mem, es };
+    this.antes = null;
+  }
+
+  /** Executa UMA instrução e destaca tudo o que ela alterou. Retorna false se parou. */
+  umPasso() {
+    if (!this.programaPronto()) return false;
+    const m = this.maquina;
+    this.capturar();
+    m.rastro = []; m.rastrear = true;
+    if (m.breakpoints.has(m.cpu.PC)) m.pularBreakpoint = m.cpu.PC;
+    const r = m.passo();
+    m.rastrear = false;
+    this.registrarMudancas();
+    if (r.parada) this.tratarParada(r.parada);
+    this.redesenharTela();
+    this.editor.marcarPC(this.linhaDoPC());
+    this.atualizarPaineis();
+    if (!r.parada) this.atualizarEstado(`${this.animando ? 'passo a passo' : 'passo'} · PC=$${hex(m.cpu.PC, 4)}`);
+    return !r.parada;
+  }
+  passo() { this.pararAnimacao(); this.pausar(); this.umPasso(); }
+
+  /** "Passo a passo" automático: uma instrução por tique, no ritmo escolhido. */
+  alternarAnimacao() { if (this.animando) { this.pararAnimacao(); this.atualizarEstado('passo a passo pausado'); } else this.iniciarAnimacao(); }
+  iniciarAnimacao() {
+    this.pausar();
+    if (!this.programaPronto()) return;
+    if (this.maquina.cpu.halted) { this.atualizarEstado('a CPU está parada (HLT) — use ⟲ Reset'); return; }
+    let primeiro = true;
+    const tique = () => {
+      const m = this.maquina;
+      if (!primeiro && m.breakpoints.has(m.cpu.PC)) {
+        this.pararAnimacao(); this.atualizarEstado(`Breakpoint em $${hex(m.cpu.PC, 4)}.`); return;
+      }
+      primeiro = false;
+      this.umPasso();
+    };
+    this.animando = setInterval(tique, 1000 / this.ritmo);
+    $('#bt-animar').innerHTML = '⏸ Parar passos'; $('#bt-animar').classList.add('ativo');
+    $('#bt-animar').setAttribute('aria-pressed', 'true');
+    tique();
+  }
+  pararAnimacao() {
+    if (!this.animando) return;
+    clearInterval(this.animando); this.animando = null;
+    $('#bt-animar').innerHTML = '⏯ Passo a passo'; $('#bt-animar').classList.remove('ativo');
+    $('#bt-animar').setAttribute('aria-pressed', 'false');
+  }
+
+  /** Executa até mudar de linha do programa C (entrando em funções do usuário). */
+  passoC() {
+    this.pararAnimacao();
+    this.pausar();
+    if (!this.programaPronto() || !this.compilacao) return;
+    const m = this.maquina, mapa = this.programa.cLineMap;
+    const ini = this.linhaDoPC(), pc0 = m.cpu.PC;
+    let parada = null;
+    this.capturar();
+    for (let i = 0; i < 3000000; i++) {
+      const r = m.passo();
+      if (r.parada) { parada = r.parada; break; }
+      const l = mapa[m.cpu.PC];
+      if (l && l !== ini) break;
+      if (m.cpu.PC === pc0) break;                     // laço contido numa única linha
+    }
+    m.rastro = [];
+    this.registrarMudancas();
+    if (parada) this.tratarParada(parada);
+    this.redesenharTela(); this.editor.marcarPC(this.linhaDoPC());
+    this.atualizarPaineis(); this.atualizarEstado(`linha C ${this.linhaDoPC() || '—'}`);
+  }
+
+  quadro() {
+    this.pararAnimacao();
+    this.pausar();
+    if (!this.programaPronto()) return;
+    this.maquina.entrada.definir(0, this.controles.estado());
+    this.capturar();
+    this.maquina.rastro = [];
+    const r = this.maquina.executarQuadro();
+    this.registrarMudancas();
+    this.tratarParada(r);
+    this.redesenharTela(); this.editor.marcarPC(this.linhaDoPC());
+    this.atualizarPaineis(); this.atualizarEstado(`quadro ${this.maquina.quadro}`);
+  }
+
+  // ------------------------------------------------------------ layout
+  /** Amplo: o painel de inspeção (CPU, Memória…) ganha uma coluna própria, bem maior. */
+  alternarLayout() { this.aplicarLayout(!this.amplo); guardar.gravar('wakatta.layout.amplo', this.amplo); }
+  aplicarLayout(amplo) {
+    this.amplo = amplo;
+    const ide = $('main.ide'), insp = $('#painel-insp');
+    ide.classList.toggle('ampla', amplo);
+    if (amplo) ide.appendChild(insp); else $('#coluna-tela').appendChild(insp);
+    $('#bt-ampliar').textContent = amplo ? '⤡ Compactar' : '⤢ Ampliar';
+    $('#bt-ampliar').setAttribute('aria-pressed', String(amplo));
+  }
+
+  async alternarSom() {
+    if (this.audio.ativo && this.audio.ctx.state === 'running') { await this.audio.suspender(); }
+    else if (await this.audio.ativar()) {
+      this.maquina.apu.taxa = this.audio.taxa;
+      this.maquina.amostrasPorQuadro = Math.round(this.audio.taxa / TEMPO.QUADROS_POR_SEGUNDO);
+    } else this.mostrarErros(`<span class="erro">Não foi possível ativar o som: ${escHtml(this.audio.erro)}</span>`);
+    const on = this.audio.ativo && this.audio.ctx.state === 'running';
+    $('#bt-som').textContent = on ? '🔊 Som' : '🔇 Som';
+    $('#bt-som').classList.toggle('ativo', on);
+    $('#bt-som').setAttribute('aria-pressed', String(on));
+  }
+
+  // ------------------------------------------------------------ saída
+  redesenharTela() {
+    const m = this.maquina;
+    if (!this.rodando) m.ppu.renderFrame();
+    this.video.mostrar(m.ppu.frame);
+  }
+  escreverConsole(t) {
+    if (!t) return;
+    const c = $('#console');
+    c.textContent = (c.textContent + t).slice(-20000);
+    c.scrollTop = c.scrollHeight;
+  }
+  verificarAvisos() {
+    const m = this.maquina;
+    if (m.avisos.length && m.avisos.length !== this.nAvisos) {
+      this.nAvisos = m.avisos.length;
+      $('#avisos').innerHTML = m.avisos.map(a => `<span class="aviso">⚠ ${escHtml(a)}</span>`).join('\n');
+    } else if (!m.avisos.length && this.nAvisos) { this.nAvisos = 0; $('#avisos').textContent = ''; }
+  }
+  atualizarEstado(txt) {
+    const m = this.maquina;
+    $('#estado').innerHTML = `<b>${escHtml(txt)}</b> · quadro ${m.quadro} · PC $${hex(m.cpu.PC, 4)}`;
+  }
+  atualizarPaineis() {
+    const p = this.paineis[this.abaAtiva];
+    if (p) p.atualizar(this.maquina, this.programa && this.programa.symbols);
+    if (this.abaAtiva === 'asmgerado') this.destacarAsm();
+  }
+  destacarAsm() { /* o Assembly gerado é estático; a linha atual aparece no editor */ }
+}
+
+function confirmarDescarte() { return true; }   // autosave guarda o código atual por modo
+
+// ------------------------------------------------- diálogo de configuração das teclas
+const ORDEM_BOTOES = ['UP', 'DOWN', 'LEFT', 'RIGHT', 'A', 'B', 'START', 'SELECT'];
+const ROTULO_BOTAO = { UP: '▲ Cima', DOWN: '▼ Baixo', LEFT: '◀ Esquerda', RIGHT: '▶ Direita', A: 'A', B: 'B', START: 'START', SELECT: 'SELECT' };
+/** Nome legível de um KeyboardEvent.code ('KeyX' → 'X', 'ArrowUp' → '↑'). */
+function nomeTecla(codigo) {
+  const setas = { ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', Space: 'Espaço', ShiftLeft: 'Shift esq.', ShiftRight: 'Shift dir.' };
+  return setas[codigo] || codigo.replace(/^Key/, '').replace(/^Digit/, '').replace(/^Numpad/, 'Num ');
+}
+/** Liga o botão "⌨ Teclas" ao <dialog> que permite trocar o mapa do teclado. */
+function ligarDialogoTeclas(controles) {
+  const dlg = $('#dlg-teclas'), lista = $('#lista-teclas');
+  if (!dlg || !lista) return;
+  let esperando = null;           // botão do console aguardando uma tecla nova
+  const desenhar = () => {
+    lista.innerHTML = ORDEM_BOTOES.map((b) => `<tr><th>${ROTULO_BOTAO[b]}</th>
+      <td>${controles.teclasDe(b).map((k) => `<kbd>${escHtml(nomeTecla(k))}</kbd>`).join(' ') || '<em>nenhuma</em>'}</td>
+      <td><button data-trocar="${b}">${esperando === b ? 'Aperte uma tecla…' : 'Trocar'}</button></td></tr>`).join('');
+  };
+  $('#bt-teclas').onclick = () => { esperando = null; desenhar(); dlg.showModal(); };
+  $('#bt-teclas-fechar').onclick = () => dlg.close();
+  $('#bt-teclas-padrao').onclick = () => { controles.restaurarPadrao(); esperando = null; desenhar(); };
+  lista.addEventListener('click', (e) => { const bt = e.target.closest('[data-trocar]'); if (bt) { esperando = bt.dataset.trocar; desenhar(); } });
+  dlg.addEventListener('keydown', (e) => {
+    if (!esperando) return;
+    e.preventDefault(); e.stopPropagation();
+    if (e.code !== 'Escape') controles.definirTecla(esperando, e.code);
+    esperando = null; desenhar();
+  });
+  dlg.addEventListener('cancel', (e) => { if (esperando) { e.preventDefault(); esperando = null; desenhar(); } });
+}
+
+// ---------------------------------------------------------------- partida
+window.addEventListener('DOMContentLoaded', () => {
+  ligarAcessibilidade();
+  if (!$('#editor')) return;                    // página sem IDE (documentação, capa)
+  try { window.ide = new IDE(); } catch (e) {
+    console.error(e);
+    document.body.insertAdjacentHTML('afterbegin', `<p class="saida"><span class="erro">Falha ao iniciar a IDE: ${escHtml(e.message)}</span></p>`);
+  }
+});
+
+
+window.Wakatta = { Machine, montar, ErroMontagem, formatarListagem, desmontar, desmontarFaixa, compilarC, ErroC, OPCODES, INSTRUCOES, MODES, MAPA, REG, TEMPO, PALETA_MESTRA, EXEMPLOS, DOCUMENTOS, BIBLIOTECA, hex };
+})();

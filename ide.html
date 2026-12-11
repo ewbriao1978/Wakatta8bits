@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-tema="claro">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IDE — Wakatta8bits</title>
+<meta name="description" content="Wakatta8bits: IDE para programar em Assembly e Wakatta C uma arquitetura de 8 bits didática. Desenvolvido por Prof. Dr. Eduardo Wenzel Brião.">
+<link rel="icon" href="assets/icone.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles/wakatta.css">
+<script>/* aplica tema e fonte antes de desenhar (evita "piscar") */
+try { var t = JSON.parse(localStorage.getItem('wakatta.tema')); if (t === 'escuro') document.documentElement.dataset.tema = 'escuro';
+  var e = JSON.parse(localStorage.getItem('wakatta.escala')); if (e) document.documentElement.style.setProperty('--escala', e); } catch (_) {}</script>
+</head>
+<body>
+<header class="topo">
+  <a class="marca" href="index.html" title="Página inicial">
+    <img src="assets/icone.svg" alt="" width="34" height="34">
+    <span><span class="nome">WAKATTA<b>8</b>BITS</span><small>Laboratório de Arquitetura de Computadores</small></span>
+  </a>
+  <div class="modos" role="group" aria-label="Modo da IDE">
+    <button data-modo="hardware">Hardware</button>
+    <button data-modo="assembly">Assembly</button>
+    <button data-modo="c">C</button>
+    <button data-modo="jogos">Jogos</button>
+  </div>
+  <span class="espaco"></span>
+  <nav><a class="botao" href="docs.html">📘 Documentação</a></nav>
+  <div class="acessibilidade" role="group" aria-label="Aparência">
+    <button id="bt-fonte-menos" class="icone" title="Diminuir letras" aria-label="Diminuir letras">A−</button>
+    <span id="rot-escala" class="credito-topo" aria-live="polite">100%</span>
+    <button id="bt-fonte-mais" class="icone" title="Aumentar letras" aria-label="Aumentar letras">A+</button>
+    <button id="bt-tema" aria-pressed="false">☾ Escuro</button>
+  </div>
+</header>
+
+<main class="ide">
+  <section class="coluna">
+    <div class="painel">
+      <div class="barra" role="toolbar" aria-label="Arquivo e execução">
+        <select id="sel-exemplo" aria-label="Abrir exemplo"></select>
+        <button id="bt-novo" title="Novo programa">Novo</button>
+        <button id="bt-abrir" title="Abrir arquivo .c, .asm ou projeto .json">Abrir…</button>
+        <button id="bt-salvar" title="Baixar o código (Ctrl+S)">Salvar</button>
+        <button id="bt-exportar" title="Exportar projeto (.wakatta.json)">Exportar</button>
+        <input type="file" id="arquivo" accept=".c,.h,.asm,.s,.txt,.json" hidden>
+        <span class="sep"></span>
+        <button id="bt-montar" title="Compilar (C) ou montar (Assembly) e carregar na máquina, sem executar (Ctrl+Enter)">⚙ Compilar</button>
+        <button id="bt-executar" class="primario" title="Executar/pausar (F5)">▶ Executar</button>
+        <button id="bt-passo" title="Executar uma única instrução e destacar o que mudou (F10)">⏭ Passo</button>
+        <button id="bt-animar" aria-pressed="false" title="Passo a passo automático: uma instrução por vez, no ritmo escolhido, destacando registradores e memória alterados (F8)">⏯ Passo a passo</button>
+        <select id="sel-ritmo" aria-label="Ritmo do passo a passo" title="Instruções por segundo no passo a passo"><option value="1">1 instr/s</option><option value="2">2 instr/s</option><option value="4">4 instr/s</option><option value="8">8 instr/s</option><option value="20">20 instr/s</option><option value="60">60 instr/s</option></select>
+        <button id="bt-passo-c" title="Executar até a próxima linha de C (F11)">Passo C</button>
+        <button id="bt-quadro" title="Executar um quadro (1/60 s)">Quadro</button>
+        <button id="bt-reset" title="Reiniciar a máquina (o programa continua carregado)">⟲ Reset</button>
+      </div>
+      <div class="barra" style="border-bottom:0;padding-top:0">
+        <span class="legenda" id="dica-modo" style="margin:0"></span>
+        <span class="estado" id="estado" aria-live="polite"></span>
+      </div>
+      <div id="editor"></div>
+    </div>
+
+    <div class="painel">
+      <header>
+        <div class="abas abas-saida" role="tablist">
+          <button data-saida="erros" class="ativo">Mensagens</button>
+          <button data-saida="asm">Listagem</button>
+        </div>
+      </header>
+      <div id="erros-caixa" class="saida-conteudo conteudo-aba ativo"><pre class="saida" id="erros" aria-live="polite"></pre><pre class="saida" id="avisos" style="min-height:0;padding-top:0"></pre></div>
+      <div id="asm-caixa" class="saida-conteudo conteudo-aba"><pre class="saida asm" id="listagem"></pre></div>
+    </div>
+  </section>
+
+  <section class="coluna" id="coluna-tela">
+    <div class="painel">
+      <header><h2>Tela 256 × 240</h2>
+        <button id="bt-som" aria-pressed="false" title="Ligar/desligar o som">🔇 Som</button>
+        <label>Velocidade <select id="sel-velocidade"><option value="0.1">10%</option><option value="0.25">25%</option><option value="0.5">50%</option><option value="1" selected>100%</option><option value="2">200%</option><option value="4">400%</option></select></label>
+        <button id="bt-joystick" title="Mostrar/ocultar joystick na tela">🎮</button>
+        <button id="bt-teclas" title="Configurar as teclas do controle">⌨ Teclas</button>
+        <button id="bt-tela-cheia" title="Tela cheia">⛶</button>
+      </header>
+      <div class="tela-caixa">
+        <canvas id="tela" class="tela" width="256" height="240" tabindex="0" aria-label="Tela do console virtual"></canvas>
+        <div class="joystick" id="joystick" aria-label="Joystick na tela">
+          <div class="cruz"><button data-b="UP" aria-label="Cima">▲</button><button data-b="LEFT" aria-label="Esquerda">◀</button><button data-b="RIGHT" aria-label="Direita">▶</button><button data-b="DOWN" aria-label="Baixo">▼</button></div>
+          <div class="botoes-jogo"><button data-b="SELECT" class="pequeno">SELECT</button><button data-b="START" class="pequeno">START</button><button data-b="B">B</button><button data-b="A">A</button></div>
+        </div>
+        <div class="tela-info"><span class="dica">Controles (padrão; mude em ⌨ Teclas): <kbd>←</kbd><kbd>↑</kbd><kbd>→</kbd><kbd>↓</kbd> ou <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> · A = <kbd>X</kbd>/<kbd>Espaço</kbd> · B = <kbd>Z</kbd> · START = <kbd>Enter</kbd> · SELECT = <kbd>Shift</kbd> · gamepad USB/Bluetooth. As teclas só vão para o jogo enquanto ele executa e o cursor não está no editor.</span></div>
+      </div>
+      <header style="border-radius:0;border-top:1px solid var(--borda)"><h2>Console</h2><button id="bt-limpar-console">Limpar</button></header>
+      <pre class="saida" id="console" aria-live="polite" style="min-height:4rem;max-height:9rem"></pre>
+    </div>
+
+    <div class="painel painel-insp" id="painel-insp">
+      <header>
+        <button id="bt-ampliar" class="bt-ampliar" aria-pressed="true" title="Dar uma coluna própria (maior) aos painéis CPU, Memória etc.">⤡ Compactar</button>
+        <div class="abas" role="tablist" aria-label="Inspeção do hardware">
+          <button data-aba="cpu" role="tab">CPU</button>
+          <button data-aba="memoria" role="tab">Memória</button>
+          <button data-aba="ppu" role="tab">PPU</button>
+          <button data-aba="graficos" role="tab">Paleta e tiles</button>
+          <button data-aba="audio" role="tab">Áudio</button>
+          <button data-aba="hardware" role="tab">Barramento</button>
+          <button data-aba="asmgerado" role="tab" id="aba-bt-asmgerado">C → Assembly</button>
+        </div>
+      </header>
+      <div class="conteudo-aba insp" id="aba-cpu"></div>
+      <div class="conteudo-aba insp" id="aba-memoria"></div>
+      <div class="conteudo-aba insp" id="aba-ppu"></div>
+      <div class="conteudo-aba insp" id="aba-graficos"></div>
+      <div class="conteudo-aba insp" id="aba-audio"></div>
+      <div class="conteudo-aba insp" id="aba-hardware"></div>
+      <div class="conteudo-aba insp" id="aba-asmgerado"><p class="legenda">Assembly produzido pelo compilador Wakatta C. Clique num marcador "linha N do C" para ir à linha no editor.</p><pre class="saida asm" id="asm-gerado" style="max-height:none"></pre></div>
+    </div>
+  </section>
+</main>
+
+<dialog id="dlg-teclas" aria-labelledby="dlg-teclas-titulo">
+  <h2 id="dlg-teclas-titulo">Teclas do controle 1</h2>
+  <p class="legenda">Clique em "Trocar" e aperte a nova tecla (Esc cancela). Cada botão pode ter várias teclas; a configuração fica salva neste navegador.</p>
+  <table class="tabela-teclas"><tbody id="lista-teclas"></tbody></table>
+  <div class="acoes"><button id="bt-teclas-padrao">Restaurar padrão</button><button id="bt-teclas-fechar">Fechar</button></div>
+</dialog>
+
+<footer class="rodape">
+  Wakatta8bits — Laboratório de Arquitetura de Computadores e Desenvolvimento de Jogos ·
+  Desenvolvido por Prof. Dr. Eduardo Wenzel Brião · Licença MIT · <a href="docs.html">Documentação</a>
+</footer>
+<script src="dist/wakatta8bits.js"></script>
+</body>
+</html>

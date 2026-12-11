@@ -1,0 +1,19 @@
+{
+  "name": "wakatta8bits",
+  "version": "1.2.0",
+  "private": true,
+  "description": "Wakatta8bits — Laboratório de Arquitetura de Computadores e Desenvolvimento de Jogos. Desenvolvido por Prof. Dr. Eduardo Wenzel Brião.",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "build": "node tools/build.mjs",
+    "docs:isa": "node tools/gerar-docs-isa.mjs",
+    "verificar:bros": "node tools/verificar-wakatta-bros.mjs",
+    "serve": "python3 -m http.server 8642 --bind 127.0.0.1",
+    "test:auditoria": "node --test tests/auditoria-v01/*.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

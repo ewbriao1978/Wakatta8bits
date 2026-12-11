@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-tema="claro">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Documentação — Wakatta8bits</title>
+<link rel="icon" href="assets/icone.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles/wakatta.css">
+<script>try { var t = JSON.parse(localStorage.getItem('wakatta.tema')); if (t === 'escuro') document.documentElement.dataset.tema = 'escuro';
+  var e = JSON.parse(localStorage.getItem('wakatta.escala')); if (e) document.documentElement.style.setProperty('--escala', e); } catch (_) {}</script>
+</head>
+<body>
+<header class="topo">
+  <a class="marca" href="index.html"><img src="assets/icone.svg" alt="" width="34" height="34">
+    <span><span class="nome">WAKATTA<b>8</b>BITS</span><small>Documentação</small></span></a>
+  <span class="espaco"></span>
+  <nav><a class="botao primario" href="ide.html">Abrir a IDE</a></nav>
+  <div class="acessibilidade" role="group" aria-label="Aparência">
+    <button id="bt-fonte-menos" class="icone" aria-label="Diminuir letras">A−</button>
+    <span id="rot-escala" class="credito-topo">100%</span>
+    <button id="bt-fonte-mais" class="icone" aria-label="Aumentar letras">A+</button>
+    <button id="bt-tema">☾ Escuro</button>
+  </div>
+</header>
+<div class="docs">
+  <nav class="indice" aria-label="Capítulos"><input type="text" id="busca-docs" placeholder="Buscar…" aria-label="Buscar na documentação"><div id="indice-docs"></div></nav>
+  <article class="doc" id="doc"></article>
+</div>
+<footer class="rodape">Wakatta8bits — Desenvolvido por Prof. Dr. Eduardo Wenzel Brião · Licença MIT</footer>
+<script src="dist/wakatta8bits.js"></script>
+</body>
+</html>

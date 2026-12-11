@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Wakatta8bits — Laboratório de 8 bits</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div><div class="brand">WAKATTA<span>8</span>BITS</div><small>Laboratório de Organização de Computadores</small></div>
+  <div class="credit">Desenvolvido por <strong>Prof. Dr. Eduardo Wenzel Brião</strong></div>
+</header>
+<main class="layout">
+  <section class="workspace panel">
+    <div class="toolbar">
+      <label for="language">Linguagem</label>
+      <select id="language"><option value="asm">Wakatta Assembly</option><option value="c">Wakatta C (subconjunto)</option></select>
+      <label for="examples">Exemplos</label><select id="examples"></select>
+      <button id="loadExample">Carregar</button>
+      <span class="spacer"></span><button id="assemble" class="primary">Compilar / Montar</button>
+      <button id="step">Passo</button><button id="run">Executar</button><button id="stop">Parar</button><button id="reset">Reset</button>
+    </div>
+    <textarea id="editor" spellcheck="false" aria-label="Editor de código"></textarea>
+    <div class="console-head">CONSOLE / MENSAGENS</div><pre id="console" aria-live="polite">Wakatta8bits pronto. Carregue um exemplo e clique em Compilar / Montar.</pre>
+  </section>
+  <aside class="side">
+    <section class="panel screen-panel">
+      <h2>Wakatta PPU · 256 × 240</h2>
+      <canvas id="screen" width="256" height="240"></canvas>
+      <div class="controls"><span>Teclado: setas / WASD · Espaço</span><button id="sound">Ativar áudio</button></div>
+    </section>
+    <section class="panel">
+      <h2>CPU · Registradores</h2>
+      <div class="registers" id="registers"></div>
+      <h2>Flags</h2><div id="flags" class="flags"></div>
+    </section>
+    <section class="panel">
+      <h2>Memória · janela de I/O</h2>
+      <div class="memory" id="memory"></div>
+      <small>Exibindo $2000–$201F (registradores de I/O didáticos).</small>
+    </section>
+  </aside>
+</main>
+<footer>Wakatta8bits · Arquitetura didática inspirada no NES · © Prof. Dr. Eduardo Wenzel Brião</footer>
+<script type="module" src="src/main.js"></script>
+</body></html>
