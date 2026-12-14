@@ -26,6 +26,8 @@
 | **OAM** | *Object Attribute Memory*: memória com a posição, tile e atributos dos 64 sprites |
 | **Página zero** | endereços $0000–$00FF, acessados com instruções menores e mais rápidas |
 | **Paleta** | conjunto de cores disponíveis; a subpaleta escolhe 4 delas para um tile |
+| **Paleta mestra** | as 256 cores fixas do hardware (índice = matiz × 16 + luminosidade) |
+| **Paleta RAM** | as 32 entradas ("gavetas") da VRAM em $3F00–$3F1F, cada uma com uma cor da paleta mestra; escritas com `palette_set` |
 | **PC** | *Program Counter*: endereço da próxima instrução |
 | **Peephole** | otimização que examina pequenas janelas de instruções vizinhas |
 | **Pilha** | região de memória LIFO ($0100–$01FF) usada por chamadas, interrupções e variáveis locais |
@@ -36,6 +38,7 @@
 | **Scroll** | deslocamento da área visível sobre o tilemap |
 | **SP** | *Stack Pointer*: indica o topo da pilha |
 | **Sprite** | objeto móvel desenhado sobre o fundo |
+| **Subpaleta** | grupo de 4 entradas da paleta RAM (`PAL0`–`PAL3`, de fundo ou de sprite) que dá cor aos números 0–3 de um desenho (capítulo 24) |
 | **Subpixel** | fração de pixel, usada para movimentos suaves com inteiros |
 | **Sweep** | variação automática da frequência de uma nota |
 | **Tile** | bloco de 8 × 8 pixels com 4 cores |

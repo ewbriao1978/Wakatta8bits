@@ -31,7 +31,7 @@ O jeito mais simples é abrir o endereço online acima. Para usar sem internet, 
 2. Escolha um modo e um exemplo e clique em **Compilar** (Ctrl+Enter) — isso só compila e carrega. Depois clique em **▶ Executar** (F5), em **⏭ Passo** (F10) ou em **⏯ Passo a passo** (F8); a cada passo, registradores e bytes de memória alterados ficam destacados.
 3. Para jogar: modo **Jogos**, abra um jogo, clique em **▶ Executar**, depois na tela, e aperte **Enter**. Setas movem, **X** = A, **Z** = B.
 
-Comece pela [Introdução](docs/00-introducao.md).
+Comece pela [Introdução](docs/00-introducao.md). Iniciante em programação? Veja [Sprites, tiles e paletas do zero](docs/24-sprites-tiles-e-paletas.md) e os guias passo a passo dos [exemplos C](docs/25-exemplos-c-passo-a-passo.md) e dos [jogos](docs/26-jogos-passo-a-passo.md).
 
 ## Para desenvolvedores
 

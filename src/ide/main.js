@@ -99,6 +99,7 @@ class IDE {
     $('#bt-som').onclick = () => this.alternarSom();
     $('#sel-velocidade').onchange = (e) => { this.velocidade = Number(e.target.value); };
     $('#sel-exemplo').onchange = (e) => { if (e.target.value !== '') this.abrirExemplo(Number(e.target.value)); };
+    $('#bt-guia').onclick = () => this.atualizarGuia();
     $('#bt-novo').onclick = () => { if (confirmarDescarte(this)) { this.editor.valor = this.ling() === 'c' ? MODELO_C : MODELO_ASM; this.nomeArquivo = null; this.agendarAutosave(); } };
     $('#bt-salvar').onclick = () => baixar(this.nomeArquivo || (this.ling() === 'c' ? 'programa.c' : 'programa.asm'), this.editor.valor);
     $('#bt-abrir').onclick = () => $('#arquivo').click();
@@ -140,6 +141,7 @@ class IDE {
     if (salvo && salvo.texto) { this.editor.valor = salvo.texto; this.nomeArquivo = salvo.nome || null; }
     else if (lista.length) this.abrirExemplo(lista[0].i, false);
     else this.editor.valor = this.ling() === 'c' ? MODELO_C : MODELO_ASM;
+    this.atualizarGuia();
     this.mostrarAba(MODOS_IDE[modo].aba === 'asmgerado' && this.ling() !== 'c' ? 'cpu' : MODOS_IDE[modo].aba);
     $('#joystick').classList.toggle('visivel', modo === 'jogos' && matchMedia('(pointer: coarse)').matches);
     this.construir();
@@ -152,11 +154,27 @@ class IDE {
     this.atualizarPaineis();
   }
 
+  /**
+   * Aponta o botão 📖 Explicação para a explicação do exemplo aberto (campo
+   * "guia" gerado por tools/build.mjs) ou, sem exemplo reconhecido, para o
+   * capítulo de passo a passo do modo atual.
+   */
+  atualizarGuia() {
+    const nome = this.nomeArquivo;
+    const e = EXEMPLOS.find(x => x.modo === this.modo && nome && x.caminho.endsWith('/' + nome));
+    const geral = { c: '25-exemplos-c-passo-a-passo', jogos: '26-jogos-passo-a-passo' }[this.modo] || '24-sprites-tiles-e-paletas';
+    const alvo = (e && e.guia) || geral;
+    const bt = $('#bt-guia');
+    bt.href = 'docs.html#' + alvo;
+    bt.title = e && e.guia ? `Explicação passo a passo de "${e.titulo}" (abre numa nova aba)` : 'Guias passo a passo da documentação (abre numa nova aba)';
+  }
+
   abrirExemplo(i, construir = true) {
     const e = EXEMPLOS[i];
     this.editor.valor = e.texto;
     this.nomeArquivo = e.caminho.split('/').pop();
     $('#sel-exemplo').value = String(i);
+    this.atualizarGuia();
     this.salvarAgora();
     if (construir) this.construir();
   }

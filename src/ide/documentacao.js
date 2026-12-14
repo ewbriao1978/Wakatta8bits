@@ -13,8 +13,8 @@ function mdEmLinha(t) {
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/(^|[^*\w])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')
     .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, txt, url) => {
-      const m = /^(?:\.\/)?(?:docs\/)?([\w-]+)\.md(#.*)?$/.exec(url);
-      if (m) return `<a href="#${m[1]}">${txt}</a>`;
+      const m = /^(?:\.\/)?(?:docs\/)?([\w-]+)\.md(?:#([\w-]+))?$/.exec(url);
+      if (m) return `<a href="#${m[1]}${m[2] ? ':' + m[2] : ''}">${txt}</a>`;
       if (/^(https?:|#|ide\.html|index\.html|docs\.html)/.test(url)) return `<a href="${url}"${url.startsWith('http') ? ' target="_blank" rel="noopener"' : ''}>${txt}</a>`;
       return txt;
     });
@@ -41,7 +41,12 @@ export function markdownParaHtml(md) {
       out.push(`<pre><code>${escHtml(buf.join('\n'))}</code></pre>`); continue;
     }
     let m;
-    if ((m = /^(#{1,4})\s+(.*)$/.exec(l))) { const n = m[1].length; out.push(`<h${n} id="${ancora(m[2])}">${mdEmLinha(m[2])}</h${n}>`); i++; continue; }
+    if ((m = /^(#{1,4})\s+(.*)$/.exec(l))) {
+      // "## Título {#id}" define a âncora explicitamente (usada pelo botão 📖 da IDE)
+      const n = m[1].length, ex = /^(.*?)\s*\{#([\w-]+)\}\s*$/.exec(m[2]);
+      const texto = ex ? ex[1] : m[2], id = ex ? ex[2] : ancora(m[2]);
+      out.push(`<h${n} id="${id}">${mdEmLinha(texto)}</h${n}>`); i++; continue;
+    }
     if (/^\s*\|/.test(l) && i + 1 < linhas.length && /^\s*\|?\s*:?-{2,}/.test(linhas[i + 1])) {
       const cel = (x) => x.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map(c => mdEmLinha(c.trim().replace(/\\\|/g, '|')));
       let h = '<table><thead><tr>' + cel(l).map(c => `<th>${c}</th>`).join('') + '</tr></thead><tbody>';
@@ -83,13 +88,22 @@ function iniciarDocs() {
       ? `<a href="#${ids[k]}" data-k="${k}">${escHtml(d.titulo)}</a>` : '').join('');
     marcar();
   };
-  const marcar = () => { const id = location.hash.slice(1) || ids[0]; for (const a of indice.querySelectorAll('a')) a.classList.toggle('ativo', a.getAttribute('href') === '#' + id); };
+  // O endereço é "#capitulo" ou "#capitulo:ancora" (seção dentro do capítulo).
+  const docDoHash = () => decodeURIComponent(location.hash.slice(1)).split(':')[0];
+  const marcar = () => { const id = docDoHash() || ids[0]; for (const a of indice.querySelectorAll('a')) a.classList.toggle('ativo', a.getAttribute('href') === '#' + id); };
+  let atual = -1;
   const mostrar = () => {
-    let k = ids.indexOf(location.hash.slice(1)); if (k < 0) k = 0;
+    const [doc, sec] = decodeURIComponent(location.hash.slice(1)).split(':');
+    let k = ids.indexOf(doc); if (k < 0) k = 0;
     if (!DOCUMENTOS.length) { area.innerHTML = '<p>Nenhum documento embutido. Rode <code>node tools/build.mjs</code>.</p>'; return; }
-    area.innerHTML = markdownParaHtml(DOCUMENTOS[k].texto);
-    document.title = DOCUMENTOS[k].titulo + ' — Wakatta8bits';
-    marcar(); window.scrollTo(0, 0);
+    if (k !== atual) {
+      area.innerHTML = markdownParaHtml(DOCUMENTOS[k].texto);
+      document.title = DOCUMENTOS[k].titulo + ' — Wakatta8bits';
+      atual = k;
+    }
+    marcar();
+    const alvo = sec && document.getElementById(sec);
+    if (alvo) alvo.scrollIntoView(); else window.scrollTo(0, 0);
   };
   $('#busca-docs').addEventListener('input', (e) => desenharIndice(e.target.value));
   window.addEventListener('hashchange', mostrar);

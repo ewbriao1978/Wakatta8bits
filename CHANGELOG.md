@@ -2,6 +2,15 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Datas no formato AAAA-MM-DD.
 
+## [1.3.0] — 2026-12-14
+
+### Adicionado
+- **Capítulo 24 — Sprites, tiles e paletas do zero (para iniciantes)**: a ligação entre os números 0–3 dos desenhos, as subpaletas `PAL0`–`PAL3` e as 32 gavetas da paleta RAM (`palette_set`), com tabela completa e fórmulas; cada função gráfica explicada parâmetro por parâmetro (`sprite_set`: vaga × desenho; o byte de atributo); um pixel rastreado do código até a tela; camadas e transparência; tabela de erros comuns; e um **roteiro de aula ao vivo** em 10 passos para construir um sprite do zero.
+- **Capítulo 25 — Os exemplos em C, passo a passo** (exemplos 01–13) e **capítulo 26 — Os jogos, passo a passo** (os 9 jogos, com mapa de gavetas da paleta, desenhos e vagas de sprite de cada um). O código dos exemplos não mudou.
+- Botão **📖 Explicação** na IDE, ao lado da caixa de exemplos: abre, numa nova aba, a seção que explica o exemplo ou jogo aberto (`docs.html#capitulo:ancora`).
+- Documentação: títulos com âncora explícita (`## Título {#id}`) e links `capitulo.md#id`; o build gera o campo `guia` de cada exemplo.
+- Testes: todo exemplo C e jogo tem seção passo a passo; os programas completos dos capítulos 24–26 compilam e executam.
+
 ## [1.2.0] — 2026-12-11
 
 ### Alterado

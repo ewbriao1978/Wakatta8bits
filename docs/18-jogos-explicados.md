@@ -2,6 +2,8 @@
 
 Os nove jogos estão no modo **Jogos** da IDE (pasta `games/`). Todos são programas Wakatta C comuns, executados pela máquina virtual — a interface não contém nenhuma lógica de jogo. Arte, sons, músicas, fases e personagens são originais.
 
+Para ler o código de cada jogo **linha a linha** — com o mapa de gavetas da paleta, desenhos e vagas de sprite — veja o capítulo [26 — Os jogos, passo a passo](26-jogos-passo-a-passo.md).
+
 Controles comuns: setas movem, **A** = X/Espaço, **B** = Z, **START** = Enter (começa e pausa).
 
 ## 1. Pong

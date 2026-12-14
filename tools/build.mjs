@@ -47,6 +47,19 @@ const documentos = listar('docs', n => n.endsWith('.md')).map(c => {
   const t = ler(c);
   return { caminho: c, titulo: (/^#\s+(.+)$/m.exec(t) || [null, basename(c)])[1], texto: t };
 });
+// Guia passo a passo de cada exemplo: um título "## … {#c-08}" (examples/c/08-…),
+// "{#jogo-01}" (games/01-…) ou "{#asm-05}" num capítulo vira o campo "guia" =
+// "capitulo:ancora", que o botão 📖 Passo a passo da IDE abre em docs.html.
+const ancoras = new Map();
+for (const d of documentos) {
+  const id = d.caminho.replace(/^docs\//, '').replace(/\.md$/, '').replace(/\//g, '-');
+  for (const m of d.texto.matchAll(/^#{1,4}\s.*\{#([\w-]+)\}\s*$/gm)) ancoras.set(m[1], `${id}:${m[1]}`);
+}
+for (const e of exemplos) {
+  const m = /^(examples\/(c|asm)|games)\/(\d+)-/.exec(e.caminho);
+  const chave = m && `${m[1] === 'games' ? 'jogo' : m[2]}-${m[3]}`;
+  if (chave && ancoras.has(chave)) e.guia = ancoras.get(chave);
+}
 const assets = `// ARQUIVO GERADO por tools/build.mjs — não edite à mão.
 // Wakatta8bits — Desenvolvido por Prof. Dr. Eduardo Wenzel Brião.
 export const BIBLIOTECA = ${JSON.stringify({ 'wakatta.h': ler('lib/wakatta.h'), 'wakatta.c': ler('lib/wakatta.c') })};
@@ -94,5 +107,5 @@ window.Wakatta = { ${exportar.join(', ')} };
 `;
 mkdirSync(join(RAIZ, 'dist'), { recursive: true });
 writeFileSync(join(RAIZ, 'dist/wakatta8bits.js'), pacote);
-console.log(`assets: ${exemplos.length} exemplos, ${documentos.length} documentos`);
+console.log(`assets: ${exemplos.length} exemplos (${exemplos.filter(e => e.guia).length} com guia passo a passo), ${documentos.length} documentos`);
 console.log(`pacote: dist/wakatta8bits.js (${(pacote.length / 1024).toFixed(0)} KB, ${MODULOS.length} módulos)`);

@@ -339,6 +339,7 @@ textarea.codigo-exportado { width: 100%; min-height: 7rem; font: .78rem var(--fo
 .doc h1 { font-size: 1.7rem; margin-top: .2rem; border-bottom: 2px solid var(--acento); padding-bottom: .3rem; }
 .doc h2 { font-size: 1.3rem; margin-top: 2rem; border-bottom: 1px solid var(--borda); padding-bottom: .2rem; }
 .doc h3 { font-size: 1.08rem; margin-top: 1.4rem; }
+.doc [id] { scroll-margin-top: .8rem; }
 .doc pre { background: var(--cod-bg); border: 1px solid var(--borda); border-radius: 8px; padding: .8rem 1rem; overflow: auto; font-size: .85rem; line-height: 1.5; }
 .doc code { background: var(--painel-3); border-radius: 4px; padding: .05em .3em; font-size: .88em; }
 .doc pre code { background: none; padding: 0; font-size: inherit; }

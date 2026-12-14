@@ -15,6 +15,15 @@ Em Wakatta C, `char` é sem sinal (0–255), como é natural numa CPU de 8 bits.
 **Posso usar `struct`, `switch` ou `float`?**
 `struct`, `typedef`, `enum` e `switch`, sim (capítulo 15 e exemplo C 13). Para passar uma struct a uma função, use um ponteiro (`struct Ator *a`). `float` não existe: a CPU só faz contas com inteiros — use inteiros em escala (por exemplo, posição × 16).
 
+**Não entendo a relação entre `palette_set`, `PAL0`…`PAL3` e os números 0–3 dos desenhos.**
+O desenho guarda só números (0 = transparente); a subpaleta (`PAL0`…`PAL3`) escolhe um grupo de 4 gavetas da paleta RAM; `palette_set(gaveta, cor)` enche cada gaveta. Gaveta de tile = 4 × subpaleta + número; de sprite = 16 + 4 × subpaleta + número. O capítulo [24](24-sprites-tiles-e-paletas.md) explica com calma e tem uma tabela com as 32 gavetas.
+
+**Meu sprite não aparece.**
+Confira, nesta ordem: o laço termina com `wait_vblank()`; `video_mode` inclui `MODE_SPRITES`; o desenho foi gravado com `sprite_from_text` (não `tile_from_text`); `x` e `y` estão dentro da tela. Veja a tabela de erros comuns no capítulo [24](24-sprites-tiles-e-paletas.md).
+
+**Onde está a explicação detalhada de cada exemplo?**
+Nos capítulos [25](25-exemplos-c-passo-a-passo.md) (exemplos C) e [26](26-jogos-passo-a-passo.md) (jogos). Na IDE, o botão **📖 Explicação** abre a seção do programa aberto.
+
 **Meu jogo ficou lento. Por quê?**
 O trabalho de um quadro passou de 29 868 ciclos. Veja as técnicas do capítulo 17.
 

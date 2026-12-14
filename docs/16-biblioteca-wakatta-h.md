@@ -29,7 +29,7 @@ A biblioteca é escrita em Wakatta C (`lib/wakatta.c`), com alguns trechos curto
 
 | Função | Descrição |
 |---|---|
-| `palette_set(i, cor)` | entrada i (0–31) da paleta RAM: 0 = fundo; 1–3, 5–7, 9–11, 13–15 = subpaletas de fundo; 17–19 … 29–31 = de sprite |
+| `palette_set(i, cor)` | entrada i (0–31) da paleta RAM: 0 = fundo; 1–3, 5–7, 9–11, 13–15 = subpaletas de fundo; 17–19 … 29–31 = de sprite (tabela completa no [capítulo 24](24-sprites-tiles-e-paletas.md)) |
 | `tile_from_text(n, texto)` | define o tile de fundo n com 64 caracteres '0'–'3' |
 | `tile_define(n, dados)` | define o tile n a partir de 16 bytes (planos 0 e 1) |
 | `draw_tile(col, lin, tile, pal)` | coloca um tile no tilemap (64 × 60) — escrita em Assembly, ~160 ciclos |

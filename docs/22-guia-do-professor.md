@@ -31,6 +31,12 @@ Este guia sugere como usar a Wakatta8bits em disciplinas de **Organização e Ar
 
 Para uma disciplina de Arquitetura sem programação de jogos, os encontros 1–12 bastam. Para Compiladores, use os capítulos 14–15 e o código de `src/compiler` (cerca de 2 000 linhas comentadas).
 
+## Aula ao vivo: um sprite do zero
+
+O capítulo [24](24-sprites-tiles-e-paletas.md), seção 9, traz um roteiro de cerca de 50 minutos para construir **ao vivo**, diante da turma, um programa com um personagem que anda, troca de cor, olha para os lados e pisa num chão de tiles. Cada um dos 10 passos compila e mostra algo novo; há perguntas para a turma e "experimentos rápidos" em cada passo. Os passos 2 e 3 são propositalmente "invisíveis" (encher gavetas e gravar o desenho não mostra nada): é o momento de explicar a diferença entre **guardar** um desenho e **usá-lo**.
+
+Para os exemplos e jogos prontos, os capítulos [25](25-exemplos-c-passo-a-passo.md) e [26](26-jogos-passo-a-passo.md) explicam o código linha a linha; na IDE, o botão **📖 Explicação** abre a seção do programa aberto — útil para projetar ao lado do código.
+
 ## Atividades práticas
 
 - **Rastreamento**: dê um programa curto e peça a tabela de A, X, Y, flags e ciclos após cada instrução. A IDE confere a resposta (Passo + aba CPU).

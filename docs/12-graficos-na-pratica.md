@@ -1,5 +1,7 @@
 # 12. Gráficos na prática
 
+> Iniciante? O capítulo [24 — Sprites, tiles e paletas do zero](24-sprites-tiles-e-paletas.md) explica devagar como os números 0–3 do desenho, as subpaletas `PAL0`–`PAL3` e as gavetas de `palette_set` se ligam, com um roteiro para construir um sprite do zero.
+
 ## Nível 1 — pixels (camada bitmap)
 
 O jeito mais simples de desenhar: três registradores.
