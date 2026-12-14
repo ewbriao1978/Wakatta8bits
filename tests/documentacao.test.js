@@ -14,8 +14,8 @@ const { markdownParaHtml } = await import('../src/ide/documentacao.js');
 const DIR = new URL('../docs/', import.meta.url);
 const arquivos = readdirSync(DIR).filter((f) => f.endsWith('.md'));
 
-test('há os capítulos 00 a 26, FAQ e glossário', () => {
-  for (let n = 0; n <= 26; n++) {
+test('há os capítulos 00 a 27, FAQ e glossário', () => {
+  for (let n = 0; n <= 27; n++) {
     const p = String(n).padStart(2, '0') + '-';
     assert.ok(arquivos.some((f) => f.startsWith(p)), `falta o capítulo ${p}`);
   }
@@ -52,11 +52,11 @@ test('título com {#id} vira âncora; link "cap.md#id" vira "#cap:id"', () => {
 
 // Todo exemplo C e todo jogo tem uma seção passo a passo ({#c-NN} / {#jogo-NN}),
 // que o botão 📖 da IDE abre (campo "guia" gerado por tools/build.mjs).
-test('cada exemplo C e cada jogo tem sua seção passo a passo', () => {
+test('cada exemplo (C e Assembly) e cada jogo tem sua seção passo a passo', () => {
   const ancoras = new Set();
   for (const f of arquivos) for (const m of readFileSync(new URL(f, DIR), 'utf8').matchAll(/\{#([\w-]+)\}\s*$/gm)) ancoras.add(m[1]);
-  for (const [pasta, prefixo] of [['../examples/c/', 'c'], ['../games/', 'jogo']]) {
-    for (const f of readdirSync(new URL(pasta, import.meta.url)).filter((x) => x.endsWith('.c'))) {
+  for (const [pasta, prefixo] of [['../examples/c/', 'c'], ['../examples/asm/', 'asm'], ['../games/', 'jogo']]) {
+    for (const f of readdirSync(new URL(pasta, import.meta.url)).filter((x) => /\.(c|asm)$/.test(x))) {
       const chave = `${prefixo}-${f.slice(0, 2)}`;
       assert.ok(ancoras.has(chave), `falta a seção {#${chave}} para ${f}`);
     }

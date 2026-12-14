@@ -91,4 +91,4 @@ A aba **Listagem** mostra, para cada linha, o endereço e os bytes gerados:
             ...              ; atualiza o jogo
             JMP laco
 
-Veja os exemplos 06 a 17 do modo Assembly.
+Veja os exemplos 06 a 17 do modo Assembly. Todos os exemplos Assembly (01–17, inclusive os do modo Hardware) são explicados instrução por instrução no capítulo [27 — Os exemplos em Assembly, passo a passo](27-exemplos-assembly-passo-a-passo.md).

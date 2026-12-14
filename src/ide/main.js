@@ -162,7 +162,7 @@ class IDE {
   atualizarGuia() {
     const nome = this.nomeArquivo;
     const e = EXEMPLOS.find(x => x.modo === this.modo && nome && x.caminho.endsWith('/' + nome));
-    const geral = { c: '25-exemplos-c-passo-a-passo', jogos: '26-jogos-passo-a-passo' }[this.modo] || '24-sprites-tiles-e-paletas';
+    const geral = { c: '25-exemplos-c-passo-a-passo', jogos: '26-jogos-passo-a-passo' }[this.modo] || '27-exemplos-assembly-passo-a-passo';
     const alvo = (e && e.guia) || geral;
     const bt = $('#bt-guia');
     bt.href = 'docs.html#' + alvo;

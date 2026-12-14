@@ -2,6 +2,12 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Datas no formato AAAA-MM-DD.
 
+## [1.4.0] — 2026-12-14
+
+### Adicionado
+- **Capítulo 27 — Os exemplos em Assembly, passo a passo**: os 17 exemplos dos modos Hardware e Assembly explicados instrução por instrução — como ler uma linha (imediato × endereço, rótulos locais, `#<`/`#>`), tabelas de rastreamento de registradores e flags (exemplo 01), pilha (04), comparações (03), soma de 16 bits (06), multiplicação por deslocamento (08), portas da VRAM e planos de bits (12), OAM e DMA (13), NMI e vetores (14), som (15), rolagem (16) e colisão por hardware (17), com a ponte para as funções equivalentes em C.
+- O botão **📖 Explicação** passa a abrir também a seção dos exemplos Assembly; o teste exige uma seção `{#asm-NN}` para cada exemplo.
+
 ## [1.3.0] — 2026-12-14
 
 ### Adicionado

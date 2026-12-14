@@ -35,7 +35,7 @@ Para uma disciplina de Arquitetura sem programação de jogos, os encontros 1–
 
 O capítulo [24](24-sprites-tiles-e-paletas.md), seção 9, traz um roteiro de cerca de 50 minutos para construir **ao vivo**, diante da turma, um programa com um personagem que anda, troca de cor, olha para os lados e pisa num chão de tiles. Cada um dos 10 passos compila e mostra algo novo; há perguntas para a turma e "experimentos rápidos" em cada passo. Os passos 2 e 3 são propositalmente "invisíveis" (encher gavetas e gravar o desenho não mostra nada): é o momento de explicar a diferença entre **guardar** um desenho e **usá-lo**.
 
-Para os exemplos e jogos prontos, os capítulos [25](25-exemplos-c-passo-a-passo.md) e [26](26-jogos-passo-a-passo.md) explicam o código linha a linha; na IDE, o botão **📖 Explicação** abre a seção do programa aberto — útil para projetar ao lado do código.
+Para os exemplos e jogos prontos, os capítulos [25](25-exemplos-c-passo-a-passo.md) (C), [26](26-jogos-passo-a-passo.md) (jogos) e [27](27-exemplos-assembly-passo-a-passo.md) (Assembly e Hardware, com tabelas de rastreamento de registradores e flags) explicam o código linha a linha; na IDE, o botão **📖 Explicação** abre a seção do programa aberto — útil para projetar ao lado do código.
 
 ## Atividades práticas
 

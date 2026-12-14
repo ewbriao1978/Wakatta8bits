@@ -22,7 +22,7 @@ O desenho guarda só números (0 = transparente); a subpaleta (`PAL0`…`PAL3`) 
 Confira, nesta ordem: o laço termina com `wait_vblank()`; `video_mode` inclui `MODE_SPRITES`; o desenho foi gravado com `sprite_from_text` (não `tile_from_text`); `x` e `y` estão dentro da tela. Veja a tabela de erros comuns no capítulo [24](24-sprites-tiles-e-paletas.md).
 
 **Onde está a explicação detalhada de cada exemplo?**
-Nos capítulos [25](25-exemplos-c-passo-a-passo.md) (exemplos C) e [26](26-jogos-passo-a-passo.md) (jogos). Na IDE, o botão **📖 Explicação** abre a seção do programa aberto.
+Nos capítulos [25](25-exemplos-c-passo-a-passo.md) (exemplos C), [26](26-jogos-passo-a-passo.md) (jogos) e [27](27-exemplos-assembly-passo-a-passo.md) (exemplos Assembly). Na IDE, o botão **📖 Explicação** abre a seção do programa aberto.
 
 **Meu jogo ficou lento. Por quê?**
 O trabalho de um quadro passou de 29 868 ciclos. Veja as técnicas do capítulo 17.
