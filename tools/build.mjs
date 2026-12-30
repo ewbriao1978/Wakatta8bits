@@ -62,7 +62,7 @@ for (const e of exemplos) {
 }
 const assets = `// ARQUIVO GERADO por tools/build.mjs — não edite à mão.
 // Wakatta8bits — Desenvolvido por Prof. Dr. Eduardo Wenzel Brião.
-export const BIBLIOTECA = ${JSON.stringify({ 'wakatta.h': ler('lib/wakatta.h'), 'wakatta.c': ler('lib/wakatta.c') })};
+export const BIBLIOTECA = ${JSON.stringify(Object.fromEntries(listar('lib', n => /\.[ch]$/.test(n)).map(c => [basename(c), ler(c)])))};
 export const EXEMPLOS = ${JSON.stringify(exemplos)};
 export const DOCUMENTOS = ${JSON.stringify(documentos)};
 `;

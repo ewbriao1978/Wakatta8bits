@@ -23,6 +23,7 @@ A biblioteca é escrita em Wakatta C (`lib/wakatta.c`), com alguns trechos curto
 | `screen_clear(cor)` | preenche a camada bitmap e define a cor de fundo |
 | `draw_pixel(x, y, cor)` | um pixel (ignora coordenadas fora da tela) |
 | `draw_rect(x, y, l, a, cor)` | retângulo preenchido (recortado nas bordas) |
+| `draw_line(x0, y0, x1, y1, cor)` | reta entre dois pontos (algoritmo de Bresenham, explicado no [capítulo 28](28-cubo-3d.md)) — em Assembly |
 | `video_mode(mascara)` | liga/desliga camadas (`MODE_TILES \| MODE_SPRITES`…) |
 
 ## Tiles, texto e VRAM
@@ -105,8 +106,21 @@ A biblioteca é escrita em Wakatta C (`lib/wakatta.c`), com alguns trechos curto
 | laço `for` vazio (por volta) | ~40 |
 | `key_down` | ~110 |
 | `draw_tile` | ~160 |
+| `draw_line` com 100 pixels | ~1 900 |
 | `sprite_set` | ~165 |
 | `a = a + i * 3` (int) | ~170 |
 | `collision_check` | ~420 |
 
 Medidos com o próprio emulador. O orçamento de um quadro é 29 868 ciclos.
+
+## Matemática: `wakatta_math.h`
+
+Biblioteca separada, para quem precisa de ângulos: `#include <wakatta_math.h>`. A volta completa tem 256 passos e o número 1,0 é guardado como 128.
+
+| Função | O que faz |
+|---|---|
+| `sin8(ang)`, `cos8(ang)` | seno e cosseno × 128, lidos de uma tabela |
+| `fix_mul(a, b)` | a × b ÷ 128, com a e b entre −255 e 255 |
+| `angle_to_degrees(ang)` | converte passos em graus |
+
+A explicação completa, de como a tabela foi calculada até o cubo 3D, está no [capítulo 28](28-cubo-3d.md).

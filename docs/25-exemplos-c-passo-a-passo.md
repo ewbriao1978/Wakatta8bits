@@ -1,6 +1,6 @@
 # 25. Os exemplos em C, passo a passo
 
-Este capítulo acompanha os 13 exemplos do modo **C** da IDE, **um por um, no detalhe**. O código dos exemplos fica limpo (é o que aparece na caixa de seleção); as explicações longas ficam aqui. Na IDE, o botão **📖 Explicação**, ao lado da caixa de exemplos, abre a seção do exemplo aberto.
+Este capítulo acompanha os exemplos 01 a 13 do modo **C** da IDE (o 14, o cubo 3D, tem um capítulo só dele: o [28](28-cubo-3d.md)), **um por um, no detalhe**. O código dos exemplos fica limpo (é o que aparece na caixa de seleção); as explicações longas ficam aqui. Na IDE, o botão **📖 Explicação**, ao lado da caixa de exemplos, abre a seção do exemplo aberto.
 
 Como estudar cada exemplo:
 

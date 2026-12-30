@@ -140,6 +140,7 @@
 void screen_clear(char color);
 void draw_pixel(int x, int y, char color);
 void draw_rect(int x, int y, int w, int h, char color);
+void draw_line(char x0, char y0, char x1, char y1, char color);
 void video_mode(char mask);
 
 /* ---------- Gráficos: tiles, texto e paletas ---------- */

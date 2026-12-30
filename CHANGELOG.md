@@ -2,6 +2,18 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Datas no formato AAAA-MM-DD.
 
+## [1.5.0] — 2026-12-29
+
+### Adicionado
+- **Exemplo C 14 — Cubo 3D que gira**: cubo em perspectiva, girando nos três eixos pelas setas (Shift + setas para o eixo Z), com zoom nos botões A e B e giro automático no START. Usa o sprite 0 para desenhar sem piscar.
+- **Biblioteca `wakatta_math.h`**: `sin8`, `cos8`, `fix_mul` e `angle_to_degrees`, com ângulos de 256 passos e ponto fixo (1,0 = 128).
+- `draw_line` na `wakatta.h`: reta entre dois pontos, em Assembly.
+- **Capítulo 28 — O cubo 3D: seno, cosseno e perspectiva**: do círculo à tela, com contas feitas passo a passo, experimentos e roteiro de aula.
+- Testes da biblioteca (os 256 ângulos), da geometria, dos controles, do tempo e da ausência de cintilação do cubo.
+
+### Alterado
+- O compilador aceita mais de uma biblioteca embutida no mesmo programa.
+
 ## [1.4.1] — 2026-12-29
 
 ### Alterado

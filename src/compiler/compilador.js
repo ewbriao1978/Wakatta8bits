@@ -4,8 +4,8 @@
 //
 // Pipeline: fonte → pré-processador → lexer → parser (AST) → análise semântica
 //           → gerador de código (Assembly) → otimizador de janela → assembler.
-// A biblioteca <wakatta.h> é escrita em Wakatta C (lib/wakatta.c) e compilada
-// junto com o programa; só as funções usadas entram no executável.
+// As bibliotecas <wakatta.h> e <wakatta_math.h> são escritas em Wakatta C (lib/*.c)
+// e compiladas junto com o programa; só as funções usadas entram no executável.
 // =============================================================================
 import { preprocessar, ErroC } from './lexer.js';
 import { analisar } from './parser.js';
@@ -26,17 +26,22 @@ export { ErroC };
 export function compilarC(fonte, opcoes = {}) {
   const lib = opcoes.biblioteca || BIBLIOTECA;
   const macros = new Map();
-  let usaLib = false;
+  const usadas = new Set();                       // bibliotecas incluídas: 'wakatta', 'wakatta_math'
   const incluir = (nome) => {
-    if (nome === 'wakatta.h') { usaLib = true; return { texto: lib['wakatta.h'], arq: 'wakatta.h' }; }
-    return null;
+    const base = nome.replace(/\.h$/, '');
+    if (!nome.endsWith('.h') || !lib[nome] || !lib[base + '.c']) return null;
+    usadas.add(base);
+    return { texto: lib[nome], arq: nome };
   };
   const prog = preprocessar(fonte, 'programa.c', incluir, macros);
-  let tokens = prog.tokens.slice(0, -1);
-  if (usaLib) {
-    const impl = preprocessar(lib['wakatta.c'], 'wakatta.c', incluir, macros, new Set(['wakatta.h']));
-    tokens = tokens.concat(impl.tokens);
-  } else tokens.push(prog.tokens[prog.tokens.length - 1]);
+  // programa + implementação de cada biblioteca, com um só "fim do arquivo"
+  let tokens = prog.tokens.slice(0, -1), fim = prog.tokens[prog.tokens.length - 1];
+  for (const base of usadas) {
+    const impl = preprocessar(lib[base + '.c'], base + '.c', incluir, macros, new Set([base + '.h'])).tokens;
+    fim = impl[impl.length - 1];
+    tokens = tokens.concat(impl.slice(0, -1));
+  }
+  tokens.push(fim);
 
   const ast = analisar(tokens);
   const sem = analisarSemantica(ast);

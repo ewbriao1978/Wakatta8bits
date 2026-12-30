@@ -382,7 +382,7 @@ export function analisarSemantica(ast) {
       }
       case 'chamada': {
         const s = funcoes.get(e.nome);
-        if (!s) erro(globais.has(e.nome) ? `"${e.nome}" é uma variável, não uma função.` : `Função "${e.nome}" não declarada. Faltou #include <wakatta.h> ou um protótipo?`, e.tok);
+        if (!s) erro(globais.has(e.nome) ? `"${e.nome}" é uma variável, não uma função.` : `Função "${e.nome}" não declarada. Faltou #include <wakatta.h> (ou <wakatta_math.h>) ou um protótipo?`, e.tok);
         if (!f) erro('Chamada de função não é constante.', e.tok);
         const ps = s.t.params;
         if (e.args.length !== ps.length) erro(`${e.nome} espera ${ps.length} argumento(s), mas recebeu ${e.args.length}.`, e.tok);

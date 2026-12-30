@@ -38,6 +38,7 @@ Não é preciso instalar nada: basta abrir a página no navegador.
 | 5. Wakatta C | 14, 15, 16, 24, 25 | programar em C, entender paletas/tiles/sprites e estudar cada exemplo passo a passo |
 | 6. Jogos | 17, 18, 19, 26 | entender o laço de jogo e estudar os 9 jogos linha a linha |
 | 7. Domínio | 20, 21 | depurar e resolver os exercícios |
+| 8. Matemática e 3D | 28 | construir seno e cosseno e girar um cubo em perspectiva |
 
 **Começando a programar agora?** Vá direto ao capítulo [24 — Sprites, tiles e paletas do zero](24-sprites-tiles-e-paletas.md): ele explica, sem pressupor nada, como os números 0–3 dos desenhos, as subpaletas `PAL0`–`PAL3` e as gavetas de `palette_set` se ligam, e termina com um programa construído do zero, passo a passo. Na IDE, o botão **📖 Explicação** abre a explicação detalhada do exemplo ou jogo que estiver aberto (capítulos [25](25-exemplos-c-passo-a-passo.md), [26](26-jogos-passo-a-passo.md) e [27](27-exemplos-assembly-passo-a-passo.md)).
 
@@ -84,6 +85,7 @@ O professor encontra no capítulo [22 — Guia do professor](22-guia-do-professo
 | 25 | [Os exemplos em C, passo a passo](25-exemplos-c-passo-a-passo.md) |
 | 26 | [Os jogos, passo a passo](26-jogos-passo-a-passo.md) |
 | 27 | [Os exemplos em Assembly, passo a passo](27-exemplos-assembly-passo-a-passo.md) |
+| 28 | [O cubo 3D: seno, cosseno e perspectiva](28-cubo-3d.md) |
 | — | [Perguntas frequentes](faq.md) · [Glossário](glossario.md) |
 
 > Projeto educacional independente, de código aberto (licença MIT). Não contém código, imagens, sons ou marcas de terceiros e não possui vínculo, endosso ou homologação institucional.

@@ -37,7 +37,7 @@ int main() {
     return 0;
 }
 `;
-const FUNCOES_LIB = new Set([...BIBLIOTECA['wakatta.h'].matchAll(/^\w[\w\s*]*?\b(\w+)\s*\(/gm)].map(m => m[1]));
+const FUNCOES_LIB = new Set([...(BIBLIOTECA['wakatta.h'] + '\n' + BIBLIOTECA['wakatta_math.h']).matchAll(/^\w[\w\s*]*?\b(\w+)\s*\(/gm)].map(m => m[1]));
 
 class IDE {
   constructor() {

@@ -40,7 +40,7 @@ Cada linha "Sim" tem um teste automático que compila, executa e confere o resul
 | textos e caracteres, escapes `\n \t \\ \' \" \0` | Sim | `\x41` não é suportado |
 | acesso direto a endereços (`*(char*)0x6094 = 'A'`) | Sim | é como `wakatta.h` define os registradores |
 | `asm("...")` embutido | Sim | Assembly da Wakatta8bits, várias linhas com `\n` |
-| `#include <wakatta.h>`, `#define` sem parâmetros, `#ifdef`/`#ifndef`/`#else`/`#endif` | Sim | |
+| `#include <wakatta.h>`, `#include <wakatta_math.h>`, `#define` sem parâmetros, `#ifdef`/`#ifndef`/`#else`/`#endif` | Sim | |
 | `static` local | Sim | |
 | `struct`: campos, `.` e `->`, aninhadas, vetores de struct, ponteiro para a própria struct | Sim | globais, locais (na pilha) e `static` |
 | cópia de struct inteira (`a = b;`) e inicializador `{ … }` em struct global ou `static` | Sim | cópia usa a rotina `__copiar` do runtime |

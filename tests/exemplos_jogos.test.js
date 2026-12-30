@@ -62,7 +62,9 @@ describe('Exemplos em Wakatta C', () => {
       assert.deepEqual(m.avisos, []);
       if (ESPERADO_C[f]) assert.equal(m.saidaConsole, ESPERADO_C[f]);
       if (f.startsWith('05')) assert.match(m.saidaConsole, /7! = 5040\n[\s\S]*15 movimentos/);
-      if (parada.tipo === 'quadro') {
+      // o cubo (14) espera o sprite 0 num laço, que ocupa a CPU de propósito: o tempo de
+      // cada tarefa dele é medido em cubo.test.js
+      if (parada.tipo === 'quadro' && !f.startsWith('14')) {
         const jogo = cargas.slice(120);
         assert.ok(Math.max(...jogo) <= TEMPO.CICLOS_POR_QUADRO, 'o laço principal cabe num quadro');
       }

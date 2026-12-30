@@ -14,7 +14,7 @@ O compilador Wakatta C foi escrito em JavaScript para este laboratório (`src/co
 
 ## 1. Pré-processador
 
-Trata `#include <wakatta.h>` (a biblioteca vem embutida), `#define NOME valor` e `#ifdef`/`#ifndef`/`#else`/`#endif`. Macros com parâmetros não são suportadas (mensagem clara).
+Trata `#include <wakatta.h>` e `#include <wakatta_math.h>` (as bibliotecas vêm embutidas), `#define NOME valor` e `#ifdef`/`#ifndef`/`#else`/`#endif`. Macros com parâmetros não são suportadas (mensagem clara).
 
 ## 2. Análise léxica
 

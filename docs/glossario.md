@@ -9,6 +9,7 @@
 | **Backdrop** | cor de fundo da tela, entrada $3F00 da paleta |
 | **Barramento** | conjunto de linhas que liga CPU, memória e dispositivos (endereço, dados, controle) |
 | **Breakpoint** | ponto de parada: a execução pausa ao chegar nele |
+| **Bresenham** | algoritmo que desenha retas só com somas e subtrações (capítulo 28) |
 | **Byte** | 8 bits; valores de 0 a 255 |
 | **Carry (C)** | flag de "vai-um" / "não houve empréstimo" |
 | **Ciclo** | unidade de tempo da CPU; um quadro tem 29 868 |
@@ -30,14 +31,18 @@
 | **Paleta RAM** | as 32 entradas ("gavetas") da VRAM em $3F00–$3F1F, cada uma com uma cor da paleta mestra; escritas com `palette_set` |
 | **PC** | *Program Counter*: endereço da próxima instrução |
 | **Peephole** | otimização que examina pequenas janelas de instruções vizinhas |
+| **Perspectiva** | desenhar menor o que está mais longe, dividindo pela distância (capítulo 28) |
 | **Pilha** | região de memória LIFO ($0100–$01FF) usada por chamadas, interrupções e variáveis locais |
+| **Ponto fixo** | guardar números com vírgula em inteiros, multiplicados por uma escala combinada (capítulo 28) |
 | **PPU** | *Picture Processing Unit*: o processador de vídeo (capítulo 11) |
 | **Quadro** | uma imagem completa da tela; 60 por segundo |
 | **Registrador** | pequena memória dentro da CPU (A, X, Y, SP, PC, P) |
 | **ROM** | memória somente de leitura; aqui guarda o programa |
 | **Scroll** | deslocamento da área visível sobre o tilemap |
+| **Seno e cosseno** | altura e distância lateral da ponta de um ponteiro de comprimento 1 (capítulo 28) |
 | **SP** | *Stack Pointer*: indica o topo da pilha |
 | **Sprite** | objeto móvel desenhado sobre o fundo |
+| **Sprite 0** | sprite que avisa o programa, por um bit de `PPU_STATUS`, em que ponto da tela a PPU está |
 | **Subpaleta** | grupo de 4 entradas da paleta RAM (`PAL0`–`PAL3`, de fundo ou de sprite) que dá cor aos números 0–3 de um desenho (capítulo 24) |
 | **Subpixel** | fração de pixel, usada para movimentos suaves com inteiros |
 | **Sweep** | variação automática da frequência de uma nota |

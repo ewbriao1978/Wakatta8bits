@@ -37,6 +37,10 @@ O capítulo [24](24-sprites-tiles-e-paletas.md), seção 9, traz um roteiro de c
 
 Para os exemplos e jogos prontos, os capítulos [25](25-exemplos-c-passo-a-passo.md) (C), [26](26-jogos-passo-a-passo.md) (jogos) e [27](27-exemplos-assembly-passo-a-passo.md) (Assembly e Hardware, com tabelas de rastreamento de registradores e flags) explicam o código linha a linha; na IDE, o botão **📖 Explicação** abre a seção do programa aberto — útil para projetar ao lado do código.
 
+## Matemática aplicada: o cubo 3D
+
+O capítulo [28](28-cubo-3d.md) liga trigonometria e arquitetura: como obter seno e cosseno numa CPU que só soma, e como girar um cubo em perspectiva. A seção 14 traz um roteiro para duas aulas.
+
 ## Atividades práticas
 
 - **Rastreamento**: dê um programa curto e peça a tabela de A, X, Y, flags e ciclos após cada instrução. A IDE confere a resposta (Passo + aba CPU).

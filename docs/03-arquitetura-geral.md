@@ -57,7 +57,7 @@ A máquina é **determinística**: com o mesmo programa e as mesmas teclas, ela 
 | `src/compiler` | o compilador Wakatta C (lexer, parser, semântica, gerador, otimizador, runtime) |
 | `src/platform` | adaptadores do navegador: vídeo (canvas), áudio (Web Audio, blocos agendados), controles |
 | `src/ide` | a interface: editor, painéis, controlador |
-| `lib` | `wakatta.h` e `wakatta.c` (biblioteca padrão escrita em Wakatta C) |
+| `lib` | `wakatta.h`/`.c` (biblioteca padrão) e `wakatta_math.h`/`.c` (seno, cosseno e ponto fixo), escritas em Wakatta C |
 | `examples`, `games` | programas de exemplo e jogos |
 | `tests` | testes automáticos (`node --test tests/*.test.js`) |
 | `tools` | build, gerador desta referência da ISA, verificador de JOSÉ BROS |

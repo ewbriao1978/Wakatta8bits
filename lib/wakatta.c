@@ -42,6 +42,37 @@ void draw_rect(int x, int y, int w, int h, char color) {
     }
 }
 
+/* Linha reta de (x0, y0) a (x1, y1) pelo algoritmo de Bresenham: anda um pixel
+ * por vez no eixo mais longo e usa um "erro" acumulado para saber quando andar
+ * também no outro. Só somas e subtrações. x: 0-255, y: 0-239 (sem recorte).
+ *
+ * Na pilha: x0 3,S · y0 5,S · x1 7,S · y1 9,S · color 11,S.
+ * __t0 = |x1-x0|, __t1 = |y1-y0|, __t3 = sentidos (bit 1: x cresce, bit 0: y cresce).
+ * No laço: A = erro, X = pixels que faltam, Y = cor.
+ * Escrever em BMP_COLOR já avança BMP_X; por isso a linha "deitada" é sempre
+ * traçada da esquerda para a direita, e a "em pé", de cima para baixo.       */
+void draw_line(char x0, char y0, char x1, char y1, char color) {
+    asm("LDA 11,S\nTAY\n"
+        "LDA 7,S\nSUB 3,S\nBCS @xc\nEOR #$FF\nINC A\n@xc: STA __t0\nROL __t3\n"
+        "LDA 9,S\nSUB 5,S\nBCS @yc\nEOR #$FF\nINC A\n@yc: STA __t1\nROL __t3\n"
+        "LDA __t0\nCMP __t1\nBCC @empe\n"
+        /* ---- deitada: um pixel por coluna ---- */
+        "LDA __t3\nAND #2\nBNE @d0\n"
+        "LDA 7,S\nSTA BMP_X\nLDA 9,S\nSTA BMP_Y\nLDA __t3\nEOR #1\nBRA @d1\n"
+        "@d0: LDA 3,S\nSTA BMP_X\nLDA 5,S\nSTA BMP_Y\nLDA __t3\n"
+        "@d1: LSR A\nLDX __t0\nINX\nLDA __t0\nBCC @sobe\n"
+        "LSR A\n@desce: STY BMP_COLOR\nSUB __t1\nBCS @d2\nADD __t0\nINC BMP_Y\n@d2: DEX\nBNE @desce\nJMP @fim\n"
+        "@sobe: LSR A\n@s1: STY BMP_COLOR\nSUB __t1\nBCS @s2\nADD __t0\nDEC BMP_Y\n@s2: DEX\nBNE @s1\nJMP @fim\n"
+        /* ---- em pé: um pixel por linha; desfaz o avanço de X quando não há passo ---- */
+        "@empe: LDA __t3\nLSR A\nBCS @e0\n"
+        "LDA 7,S\nSTA BMP_X\nLDA 9,S\nSTA BMP_Y\nLDA __t3\nEOR #2\nBRA @e1\n"
+        "@e0: LDA 3,S\nSTA BMP_X\nLDA 5,S\nSTA BMP_Y\nLDA __t3\n"
+        "@e1: LSR A\nLSR A\nLDX __t1\nINX\nLDA __t1\nBCC @esq\n"
+        "LSR A\n@dir: STY BMP_COLOR\nSUB __t0\nBCC @r1\nDEC BMP_X\nBRA @r2\n@r1: ADD __t1\n@r2: INC BMP_Y\nDEX\nBNE @dir\nJMP @fim\n"
+        "@esq: LSR A\n@l1: STY BMP_COLOR\nDEC BMP_X\nSUB __t0\nBCS @l2\nADD __t1\nDEC BMP_X\n@l2: INC BMP_Y\nDEX\nBNE @l1\n"
+        "@fim:");
+}
+
 void video_mode(char mask) {
     PPU_MASK = mask;
 }

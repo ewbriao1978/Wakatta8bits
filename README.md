@@ -15,11 +15,11 @@ Um computador de 8 bits completo, simulado no navegador, para aprender como uma 
 - **APU**: Pulse 1 e 2, Triangle e Noise, com envelope, sweep e duração.
 - **Controles**: teclado, Gamepad API e joystick na tela.
 - **Assembler** com expressões, diretivas, rótulos locais, listagem e mensagens de erro com linha e coluna.
-- **Compilador Wakatta C** (subconjunto de C, escrito em JS) com a biblioteca `wakatta.h`, mapa de linhas C ↔ Assembly e otimizador comentado.
+- **Compilador Wakatta C** (subconjunto de C, escrito em JS) com as bibliotecas `wakatta.h` e `wakatta_math.h` (seno, cosseno e ponto fixo), mapa de linhas C ↔ Assembly e otimizador comentado.
 - **IDE** com modos Hardware, Assembly, C e Jogos; editor com realce e breakpoints; passo a passo por instrução, por linha de C e por quadro; painéis de CPU, memória, PPU, paleta e editor de tiles, áudio, barramento e C → Assembly.
 - **Tema claro (padrão) ou escuro** e **botões A− / A+** para o tamanho das letras.
-- **30 exemplos** (17 em Assembly, 13 em C) e **9 jogos**: Pong, Snake, Breakout, Invasores, Labirinto, Shooter vertical, Nave na caverna, Plataforma e **JOSÉ BROS** — todos originais, escritos em Wakatta C e executados pela máquina virtual.
-- **Documentação** em português: 24 capítulos, FAQ e glossário (também dentro do site, em `docs.html`).
+- **31 exemplos** (17 em Assembly, 14 em C, com um **cubo 3D** que gira nos três eixos) e **9 jogos**: Pong, Snake, Breakout, Invasores, Labirinto, Shooter vertical, Nave na caverna, Plataforma e **JOSÉ BROS** — todos originais, escritos em Wakatta C e executados pela máquina virtual.
+- **Documentação** em português: 29 capítulos, FAQ e glossário (também dentro do site, em `docs.html`).
 
 ## Como usar
 
@@ -39,7 +39,7 @@ Requer apenas **Node.js 18+** (sem dependências npm).
 
 | Comando | O quê |
 |---|---|
-| `node --test tests/*.test.js` | roda os 362 testes (CPU, assembler, hardware, compilador, todos os exemplos e jogos) |
+| `node --test tests/*.test.js` | roda os 383 testes (CPU, assembler, hardware, compilador, todos os exemplos e jogos) |
 | `node tools/build.mjs` | gera `dist/wakatta8bits.js` (pacote único) e embute exemplos, jogos e documentação |
 | `node tools/gerar-docs-isa.mjs` | gera `docs/05-referencia-isa.md` a partir da tabela da ISA |
 | `node tools/verificar-jose-bros.mjs` | piloto automático que completa a fase de JOSÉ BROS (1 a 4 min) |
@@ -55,7 +55,7 @@ Os mesmos comandos estão em `package.json` (`npm test`, `npm run build`…), pa
     src/compiler    compilador Wakatta C
     src/platform    vídeo, áudio e controles do navegador
     src/ide         interface
-    lib             wakatta.h e wakatta.c
+    lib             wakatta.h/.c e wakatta_math.h/.c
     examples        exemplos em Assembly e C
     games           jogos
     docs            documentação
