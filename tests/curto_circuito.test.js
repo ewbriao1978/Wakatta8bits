@@ -2,18 +2,18 @@
 // Wakatta8bits — Testes do jogo 10 (CURTO-CIRCUITO)
 // Desenvolvido por Prof. Dr. Eduardo Wenzel Brião.
 // Fases solucionáveis, raios contra a conta exata, ritmo, troca de páginas,
-// senha, derrota e final. O piloto completo das 64 fases é a ferramenta
+// pausa, derrota e final. O piloto completo das 64 fases é a ferramenta
 // tools/verificar-curto-circuito.mjs (uns 6 minutos num processo só; em faixas paralelas, menos de 1).
 // =============================================================================
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { gerarFases, resolver, codificar } from '../tools/curto-circuito/fases.mjs';
-import { ligar, entrarPelaSenha, jogarFase, senha } from '../tools/verificar-curto-circuito.mjs';
+import { ligar, entrarNoSetor, jogarFase } from '../tools/verificar-curto-circuito.mjs';
 
 const FONTE = readFileSync(new URL('../games/10-curto-circuito.c', import.meta.url), 'utf8');
 const BT = { DIR: 1, ESQ: 2, BAIXO: 4, CIMA: 8, START: 16, SELECT: 32, B: 64, A: 128 };
-const emJogo = (n, desenhar) => { const j = ligar(desenhar); entrarPelaSenha(j, n); j.ate(() => j.m.ppu.splitY === 48, 900, 'fase'); return j; };
+const emJogo = (n, desenhar) => { const j = ligar(desenhar); entrarNoSetor(j, n); j.ate(() => j.m.ppu.splitY === 48, 900, 'fase'); return j; };
 
 test('64 fases diferentes, todas com solução, iguais às que estão no jogo', () => {
   const fases = gerarFases(); assert.equal(fases.length, 64);
@@ -22,8 +22,6 @@ test('64 fases diferentes, todas com solução, iguais às que estão no jogo', 
   const noJogo = /const char FASE\[\d+\] = \{([^}]*)\}/.exec(FONTE)[1].split(',').map(Number);
   assert.deepEqual(noJogo, bytes.flat());
 });
-
-test('as 64 senhas são diferentes', () => assert.equal(new Set(Array.from({ length: 64 }, (_, i) => senha(i))).size, 64));
 
 test('a altura das paredes confere com a conta exata em 60 posições', () => {
   const { m, e, u8, u16, umaImagem } = emJogo(9); let pior = 0, n = 0, fora = 0;
@@ -63,7 +61,7 @@ test('ritmo: 15 imagens por segundo ou mais, e a página visível só muda no VB
 });
 
 for (const n of [1, 16, 64]) test(`piloto automático termina o setor ${n} só com os botões`, () => {
-  const j = ligar(); entrarPelaSenha(j, n - 1); const r = jogarFase(j);
+  const j = ligar(); entrarNoSetor(j, n - 1); const r = jogarFase(j);
   assert.ok(r, 'não terminou'); assert.deepEqual(j.m.avisos, []); assert.equal(j.u8('fase'), n);
   if (n === 64) {                                                        // final e volta ao título
     let fim = 0, tit = 0; const p = j.m.cpu.step.bind(j.m.cpu); j.m.cpu.step = () => { if (j.m.cpu.PC === j.e('final')) fim++; if (j.m.cpu.PC === j.e('titulo')) tit++; return p(); };
@@ -91,8 +89,4 @@ test('NOVO JOGO: do setor 1 ao 3 em sequência, pegando o dispersor', () => {
   const j = ligar(), { m, u8, quadros, ate } = j; ate(() => m.ppu.mask === 6 && m.quadro > 100, 900, 'título'); quadros(20); quadros(4, BT.START);
   for (let s = 1; s <= 3; s++) { assert.ok(jogarFase(j), `setor ${s}`); if (s < 3) ate(() => m.ppu.splitY !== 48, 60, 'saída'); }
   assert.equal(u8('armas'), 3); assert.equal(u8('fase'), 3); assert.deepEqual(m.avisos, []);
-});
-
-test('senha inválida volta ao título', () => {
-  const j = ligar(); entrarPelaSenha(j, 200); j.quadros(200); assert.equal(j.u8('fase'), 255); assert.equal(j.m.ppu.splitY, 0);
 });

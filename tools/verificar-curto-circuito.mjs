@@ -3,8 +3,9 @@
 // CURTO-CIRCUITO — piloto automático: termina as fases usando só os botões
 // Desenvolvido por Prof. Dr. Eduardo Wenzel Brião.
 // Uso: node tools/verificar-curto-circuito.mjs [primeira] [última]     (1 a 64)
-// Entra em cada fase digitando a senha, busca os cartões, luta e acha a saída.
-// O piloto lê a RAM para decidir, mas age apenas pelo controle, como um jogador.
+// Para começar em qualquer setor, grava o número dele na RAM antes de a fase abrir;
+// daí em diante age apenas pelo controle, como um jogador: busca os cartões, luta e
+// acha a saída. A RAM também é lida para decidir o que fazer.
 // =============================================================================
 import { readFileSync } from 'node:fs';
 import { compilarC } from '../src/compiler/compilador.js';
@@ -12,7 +13,6 @@ import { Machine } from '../src/core/machine.js';
 
 const B = { DIR: 1, ESQ: 2, BAIXO: 4, CIMA: 8, START: 16, SELECT: 32, B: 64, A: 128 };
 let compilado; const programa = () => (compilado ??= compilarC(readFileSync(new URL('../games/10-curto-circuito.c', import.meta.url), 'utf8')).programa);
-export const senha = (n) => ((n * 5147) & 0xFFFF) ^ 0x2A6D;
 
 export function ligar(desenhar = false) {
   const p = programa(), m = new Machine(); m.carregar(p); m.aoAudio = null;
@@ -25,12 +25,12 @@ export function ligar(desenhar = false) {
   const umaImagem = (b) => { const antes = imagens; let n = 0; while (imagens === antes && n < 12) { quadros(1, b); n++; } return n; };
   return { m, e, u8, u16, quadros, ate, umaImagem };
 }
-export function entrarPelaSenha(j, n) {
-  const { m, quadros, ate } = j, toque = (b) => { quadros(3, b); quadros(3); };
+/** Aperta ENTER no título e abre o setor n (0 a 63), com as armas que ele já teria. */
+export function entrarNoSetor(j, n) {
+  const { m, e, quadros, ate } = j; let abriu = false; const passo = m.cpu.step.bind(m.cpu);
   ate(() => m.ppu.mask === 6 && m.quadro > 100, 900, 'título'); quadros(20);
-  toque(B.BAIXO); toque(B.START); quadros(20);
-  const s = senha(n); for (let i = 0; i < 4; i++) { const d = (s >> (12 - 4 * i)) & 15; for (let k = 0; k < d; k++) toque(B.CIMA); toque(B.DIR); }
-  toque(B.START);
+  m.cpu.step = () => { if (!abriu && m.cpu.PC === e('jogar_fase')) { abriu = true; m.mem[e('fase')] = n; m.mem[e('armas')] = n > 12 ? 7 : n > 2 ? 3 : 1; } return passo(); };
+  quadros(4, B.START); ate(() => abriu, 60, 'jogo começar'); m.cpu.step = passo;
 }
 export function jogarFase(j, max = 60 * 480) {
   const { m, e, u8, u16, quadros, ate, umaImagem } = j;
@@ -70,7 +70,7 @@ q += umaImagem(b);
 if (process.argv[1]?.endsWith('verificar-curto-circuito.mjs')) {
   const [de, ate] = [+(process.argv[2] || 1), +(process.argv[3] || 64)]; let falhas = 0;
   for (let n = de; n <= ate; n++) {
-    let r = null, erro = ''; const j = ligar(); try { entrarPelaSenha(j, n - 1); r = jogarFase(j); if (j.m.avisos.length) { erro = j.m.avisos[0]; r = null; } } catch (e) { erro = e.message; }
+    let r = null, erro = ''; const j = ligar(); try { entrarNoSetor(j, n - 1); r = jogarFase(j); if (j.m.avisos.length) { erro = j.m.avisos[0]; r = null; } } catch (e) { erro = e.message; }
     if (!r) falhas++; console.log(`setor ${n}: ${r ? `completo em ${(r.quadros / 60).toFixed(0)} s, ${r.mortes} derrota(s), vida ${r.vida}` : 'FALHOU ' + erro}`);
   }
   process.exit(falhas ? 1 : 0);

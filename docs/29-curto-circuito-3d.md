@@ -26,7 +26,6 @@ Este capítulo começa do zero. Primeiro você joga; depois constrói uma versã
 - **Segredos:** algumas paredes são falsas. Encoste nelas.
 - **Inimigo piscando:** vai atacar. Saia da frente!
 - **Perdeu?** Você recomeça o mesmo setor, com um escudo de presente.
-- **Senha:** cada setor mostra 4 símbolos. Anote-os para voltar direto a ele.
 
 | Arma | Onde aparece | Gasta | Para quê |
 |---|---|---|---|
@@ -251,7 +250,7 @@ Entre uma etapa e outra, `vigiar()` toca a música, anota os botões e conta os 
 - **Objetos:** 2 bytes cada, posição e tipo.
 - **Começo:** 2 bytes, posição e direção.
 
-As 64 fases somam 5.386 bytes. O jogo inteiro usa cerca de 32.500 dos 32.762 bytes da ROM: **8 mundos completos de 8 setores enchem a ROM**.
+As 64 fases somam 5.386 bytes. O jogo inteiro usa 31.506 dos 32.762 bytes da ROM.
 
 As fases são sorteadas por `tools/curto-circuito/fases.mjs`, com 8 tipos de arquitetura. Antes de aceitar uma, o programa **procura uma solução**: há caminho até o cartão, depois até a porta, depois até a saída?
 
@@ -268,7 +267,7 @@ Do mais fácil ao mais difícil. Os três primeiros usam o programa da seção 2
 3. Faça ↓ andar para trás.
 4. No jogo, procure `const char GASTO[3]` e faça o laser gastar 0.
 5. Procure `const char VELOC[8]` e deixe os inimigos mais lentos.
-6. No título, escolha SENHA e digite **2A6D** (setor 1). Depois encontre `senha()` e calcule a do setor 2.
+6. Comece direto em outro setor: na função `titulo()`, troque `fase = 0;` por `fase = 7;` e enfrente o primeiro chefe.
 
 > **Atenção:** a ROM está quase cheia. Se aparecer "ultrapassou o fim da memória", desfaça a última adição.
 

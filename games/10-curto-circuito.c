@@ -2050,8 +2050,6 @@ void imagem(void) {
     vigiar();
 }
 
-unsigned int senha(char n);
-void mostrar_senha(char lin);
 /* mapa da pausa: só aparece o que os raios já tocaram */
 void ver_mapa(void) {
     char i; char t; int a;
@@ -2070,20 +2068,11 @@ void ver_mapa(void) {
         i++;
     } while (i);
     letra(8 + (px >> 8), 7 + (py >> 8), SETA[((ang + 32) >> 6) & 3], 3);
-    centro(25, "SENHA DESTE SETOR:");
-    mostrar_senha(27);
+    centro(26, "ENTER VOLTA AO JOGO");
     esperar_botao(BTN_START);
     tela_limpa();
     moldura_hud();
     passou = 0; apertou = 0;
-}
-
-unsigned int senha(char n) { return (n * 5147) ^ 0x2A6D; }
-char digito_hex(char d) { if (d < 10) return '0' + d; return 'A' + d - 10; }
-void mostrar_senha(char lin) {
-    unsigned int s; char i;
-    s = senha(fase);
-    for (i = 0; i < 4; i++) { letra(14 + i, lin, digito_hex(s >> 12), 3); s = s << 4; }
 }
 
 /* devolve 1 se passou da fase, 0 se a vida acabou */
@@ -2092,7 +2081,6 @@ char jogar_fase(void) {
     texto(9, 9, "SETOR", 3); numero(15, 9, fase + 1, 2); texto(18, 9, "DE 64", 3);
     centro(12, NOME_MUNDO[fase >> 3]);
     centro(16, (fase & 7) == 7 ? "ATENCAO: CHEFE NO SETOR" : DICA[fase & 7]);
-    texto(8, 21, "SENHA:", 3); mostrar_senha(21);
     vigiar();
     esperar(10);
     iniciar_fase();
@@ -2125,57 +2113,20 @@ char jogar_fase(void) {
 
 /* ============================================================ telas */
 
-/* setas escolhem os 4 dígitos; START confirma; senha errada volta ao título */
-char digitar_senha(void) {
-    char d[4]; char i; char p; unsigned int s;
-    for (i = 0; i < 4; i++) d[i] = 0;
-    p = 0;
-    tela_limpa();
-    centro(8, "DIGITE A SENHA");
-    centro(18, "SETAS MUDAM - ENTER CONFIRMA");
-    while (1) {
-        for (i = 0; i < 4; i++) { letra(12 + (i << 1), 12, digito_hex(d[i]), 3); letra(12 + (i << 1), 13, i == p ? '^' : ' ', 3); }
-        i = esperar_botao(BTN_UP | BTN_DOWN | BTN_LEFT | BTN_RIGHT | BTN_START);
-        if (i & BTN_UP) d[p] = (d[p] + 1) & 15;
-        if (i & BTN_DOWN) d[p] = (d[p] - 1) & 15;
-        if (i & BTN_LEFT) p = (p - 1) & 3;
-        if (i & BTN_RIGHT) p = (p + 1) & 3;
-        if (i & BTN_START) break;
-    }
-    s = 0;
-    for (i = 0; i < 4; i++) s = (s << 4) | d[i];
-    for (i = 0; i < FASES; i++) if (senha(i) == s) return i;
-    centro(22, "SENHA INVALIDA");
-    esperar(70);
-    return 255;
-}
-
 void titulo(void) {
-    char i; char op;
-    op = 0;
-    while (1) {
-        tela_limpa();
-        for (i = 0; i < 32; i++) { vram_write(0x2000 + (4 << 6) + i, (i & 1) ? 112 : 168); vram_write(0x2000 + (11 << 6) + i, (i & 1) ? 168 : 112); }
-        centro(6, "CURTO-CIRCUITO");
-        centro(8, "64 SETORES EM PRIMEIRA PESSOA");
-        texto(11, 15, "NOVO JOGO", 3);
-        texto(11, 17, "SENHA", 3);
-        centro(21, "SETAS ANDAM   X ATIRA");
-        centro(23, "Z TROCA ARMA   ENTER MAPA");
-        centro(27, "PROF. DR. EDUARDO W. BRIAO");
-        tocar_musica(0);
-        while (1) {
-            letra(9, 15, op ? ' ' : '>', 3); letra(9, 17, op ? '>' : ' ', 3);
-            i = esperar_botao(BTN_UP | BTN_DOWN | BTN_START | BTN_A);
-            if (i & (BTN_UP | BTN_DOWN)) op ^= 1;
-            else break;
-        }
-        music_stop();
-        fase = 0;
-        if (!op) return;
-        fase = digitar_senha();
-        if (fase != 255) return;
-    }
+    char i;
+    tela_limpa();
+    for (i = 0; i < 32; i++) { vram_write(0x2000 + (4 << 6) + i, (i & 1) ? 112 : 168); vram_write(0x2000 + (11 << 6) + i, (i & 1) ? 168 : 112); }
+    centro(6, "CURTO-CIRCUITO");
+    centro(8, "64 SETORES EM PRIMEIRA PESSOA");
+    centro(16, "APERTE ENTER");
+    centro(21, "SETAS ANDAM   X ATIRA");
+    centro(23, "Z TROCA ARMA   ENTER MAPA");
+    centro(27, "PROF. DR. EDUARDO W. BRIAO");
+    tocar_musica(0);
+    esperar_botao(BTN_START);
+    music_stop();
+    fase = 0;
 }
 
 void final(void) {
@@ -2201,8 +2152,6 @@ int main() {
     while (1) {
         titulo();
         vida = 100; escudo = 0; energia = 40; arma = 0; armas = 1; pontos = 0; abatidos = 0;
-        if (fase > 2) armas = 3;
-        if (fase > 12) armas = 7;
         while (fase < FASES) {
             if (jogar_fase()) {
                 tela_limpa();

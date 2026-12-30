@@ -2,6 +2,11 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Datas no formato AAAA-MM-DD.
 
+## [1.6.1] — 2026-12-30
+
+### Alterado
+- CURTO-CIRCUITO: as senhas foram removidas. O título pede só ENTER, e o jogo começa sempre no setor 1.
+
 ## [1.6.0] — 2026-12-29
 
 ### Adicionado

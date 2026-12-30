@@ -39,7 +39,7 @@ Requer apenas **Node.js 18+** (sem dependências npm).
 
 | Comando | O quê |
 |---|---|
-| `node --test tests/*.test.js` | roda os 421 testes (CPU, assembler, hardware, compilador, todos os exemplos e jogos) |
+| `node --test tests/*.test.js` | roda os 419 testes (CPU, assembler, hardware, compilador, todos os exemplos e jogos) |
 | `node tools/build.mjs` | gera `dist/wakatta8bits.js` (pacote único) e embute exemplos, jogos e documentação |
 | `node tools/gerar-docs-isa.mjs` | gera `docs/05-referencia-isa.md` a partir da tabela da ISA |
 | `node tools/verificar-jose-bros.mjs` | piloto automático que completa a fase de JOSÉ BROS (1 a 4 min) |
