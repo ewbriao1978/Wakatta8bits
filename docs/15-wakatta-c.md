@@ -134,7 +134,7 @@ Uma `struct` agrupa variáveis relacionadas — é o jeito natural de descrever 
     #include <wakatta.h>
 
     int pontos;                       /* global: RAM a partir de $0300 */
-    const char NOME[] = "KENTA";      /* const: fica na ROM */
+    const char NOME[] = "JOSE";      /* const: fica na ROM */
 
     int dobro(int x) { return x * 2; }
 

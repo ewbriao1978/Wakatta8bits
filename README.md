@@ -18,7 +18,7 @@ Um computador de 8 bits completo, simulado no navegador, para aprender como uma 
 - **Compilador Wakatta C** (subconjunto de C, escrito em JS) com a biblioteca `wakatta.h`, mapa de linhas C ↔ Assembly e otimizador comentado.
 - **IDE** com modos Hardware, Assembly, C e Jogos; editor com realce e breakpoints; passo a passo por instrução, por linha de C e por quadro; painéis de CPU, memória, PPU, paleta e editor de tiles, áudio, barramento e C → Assembly.
 - **Tema claro (padrão) ou escuro** e **botões A− / A+** para o tamanho das letras.
-- **30 exemplos** (17 em Assembly, 13 em C) e **9 jogos**: Pong, Snake, Breakout, Invasores, Labirinto, Shooter vertical, Nave na caverna, Plataforma e **WAKATTA BROS** — todos originais, escritos em Wakatta C e executados pela máquina virtual.
+- **30 exemplos** (17 em Assembly, 13 em C) e **9 jogos**: Pong, Snake, Breakout, Invasores, Labirinto, Shooter vertical, Nave na caverna, Plataforma e **JOSÉ BROS** — todos originais, escritos em Wakatta C e executados pela máquina virtual.
 - **Documentação** em português: 24 capítulos, FAQ e glossário (também dentro do site, em `docs.html`).
 
 ## Como usar
@@ -42,8 +42,8 @@ Requer apenas **Node.js 18+** (sem dependências npm).
 | `node --test tests/*.test.js` | roda os 362 testes (CPU, assembler, hardware, compilador, todos os exemplos e jogos) |
 | `node tools/build.mjs` | gera `dist/wakatta8bits.js` (pacote único) e embute exemplos, jogos e documentação |
 | `node tools/gerar-docs-isa.mjs` | gera `docs/05-referencia-isa.md` a partir da tabela da ISA |
-| `node tools/verificar-wakatta-bros.mjs` | piloto automático que completa a fase de WAKATTA BROS (1 a 4 min) |
-| `python3 tools/wakatta-bros/montar.py --gravar` | monta `games/09-wakatta-bros.c` a partir do modelo, da arte e da fase |
+| `node tools/verificar-jose-bros.mjs` | piloto automático que completa a fase de JOSÉ BROS (1 a 4 min) |
+| `python3 tools/jose-bros/montar.py --gravar` | monta `games/09-jose-bros.c` a partir do modelo, da arte e da fase |
 | `python3 -m http.server` | opcional: servir a pasta localmente |
 
 Os mesmos comandos estão em `package.json` (`npm test`, `npm run build`…), para quem usa npm.

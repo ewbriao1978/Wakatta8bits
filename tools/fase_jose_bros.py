@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # =============================================================================
-# Wakatta8bits — Gerador da fase 1-1 de WAKATTA BROS (desenho original)
+# Wakatta8bits — Gerador da fase 1-1 de JOSÉ BROS (desenho original)
 # Desenvolvido por Prof. Dr. Eduardo Wenzel Brião.
-# Uso: python3 tools/fase_wakatta_bros.py   → imprime as 14 linhas da fase
-# A fase é desenhada aqui com comandos simples e colada em games/09-wakatta-bros.c.
+# Uso: python3 tools/fase_jose_bros.py   → imprime as 14 linhas da fase
+# A fase é desenhada aqui com comandos simples e colada em games/09-jose-bros.c.
 # Legenda: . vazio  # chão  B tijolo  W bloco-W (moeda)  K bloco duro
 #          c moeda  G inimigo  | mastro  T topo do mastro  ~ nuvem  w arbusto
 # =============================================================================

@@ -75,9 +75,9 @@ Controles comuns: setas movem, **A** = X/Espaço, **B** = Z, **START** = Enter (
 - Besouros viram quando há parede à frente **ou quando o chão acaba**.
 - Pular sobre um besouro o derrota; encostar de lado tira uma vida.
 
-## 9. WAKATTA BROS
+## 9. JOSÉ BROS
 
-O jogo mais completo, com rolagem lateral: veja o capítulo [19](19-wakatta-bros.md).
+O jogo mais completo, com rolagem lateral: veja o capítulo [19](19-jose-bros.md).
 
 ## Como estudar um jogo
 

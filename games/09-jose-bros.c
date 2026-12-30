@@ -1,9 +1,9 @@
-/* Título: WAKATTA BROS
+/* Título: JOSÉ BROS
  * Modo: jogos
  * Nível: 4
  * Jogo de plataforma com rolagem lateral, ORIGINAL, inspirado nos clássicos
- * de 8 bits. Kenta precisa atravessar a fase 1-1 até o mastro, desviando
- * dos Kuromarus (ou pulando sobre eles), juntando moedas e acertando os
+ * de 8 bits. José precisa atravessar a fase 1-1 até o mastro, desviando
+ * dos Cogumaus (ou pulando sobre eles), juntando moedas e acertando os
  * blocos W por baixo. Personagens, arte, fase e música são originais.
  *
  * Controles: ←/→ andam · B (Z) segurado corre · A (X/Espaço) pula
@@ -21,7 +21,7 @@
  *  - Sprites 16×16 montados com 4 sprites 8×8 (espelhados com FLIP_H).
  *  - "Spawn" de inimigos quando a coluna deles é desenhada.
  *  - Música (sequenciador da biblioteca, canal Pulse 2) e efeitos sonoros.
- * O mapa da fase foi desenhado com tools/fase_wakatta_bros.py.
+ * O mapa da fase foi desenhado com tools/fase_jose_bros.py.
  * Wakatta8bits — Desenvolvido por Prof. Dr. Eduardo Wenzel Brião.
  */
 #include <wakatta.h>
@@ -31,13 +31,14 @@
 #define OY 16              /* a fase começa 16 px abaixo do topo (placar) */
 #define CAM_MAX 1792       /* (128 - 16) × 16 */
 #define POSTE_X 1927       /* x do mastro (coluna 120 × 16 + 7): linha de chegada */
+#define E_AGUDO 170        /* tile do É: a fonte do hardware não tem acentos */
 #define MAXI 4             /* inimigos ativos ao mesmo tempo */
 #define GRAV 3
 #define PULO -72
 #define PULO_CORRENDO -80
 
 /* Legenda: . vazio  # chão  B tijolo  W bloco-W (moeda)  K bloco duro
- *          c moeda  G Kuromaru  | mastro  T topo do mastro  ~ nuvem  w arbusto */
+ *          c moeda  G Cogumau  | mastro  T topo do mastro  ~ nuvem  w arbusto */
 const char NIVEL[] =
     "................................................................................................................................"
     "................................................................................................................................"
@@ -86,31 +87,31 @@ void graficos(void) {
     palette_set(5, 0x49); palette_set(6, 0x37); palette_set(7, 0x23);     /* PAL1: bloco W, moedas */
     palette_set(9, 0x77); palette_set(10, 0x7B); palette_set(11, 0x73);   /* PAL2: grama, arbusto, mastro */
     palette_set(13, WHITE); palette_set(14, 0xAD); palette_set(15, GRAY); /* PAL3: nuvens e placar */
-    palette_set(17, 0x17); palette_set(18, 0x2C); palette_set(19, 0xB3);  /* Kenta */
-    palette_set(21, 0xD3); palette_set(22, WHITE); palette_set(23, BLACK);/* Kuromaru */
+    palette_set(17, 0x17); palette_set(18, 0x2C); palette_set(19, 0xB3);  /* José */
+    palette_set(21, 0xD3); palette_set(22, WHITE); palette_set(23, BLACK);/* Cogumau */
     palette_set(25, 0x37); palette_set(26, 0x49); palette_set(27, 0x4D);  /* moeda */
     palette_set(29, YELLOW); palette_set(30, WHITE); palette_set(31, 0x77);/* bandeira */
-    /* Kenta parado (sprites 1-4) */
+    /* José parado (sprites 1-4) */
     sprite_from_text(1, "00000111" "00001111" "00003332" "00033322" "00033222" "00003322" "00000022" "00000111");
     sprite_from_text(2, "11100000" "11111110" "22200000" "32222000" "32222200" "22222000" "22220000" "31100000");
     sprite_from_text(3, "00011111" "00111113" "00221133" "00220333" "00000333" "00003330" "00033330" "00000000");
     sprite_from_text(4, "33111000" "33311100" "33331220" "33333220" "00333000" "00033300" "00033330" "00000000");
-    /* Kenta andando (5-8) */
+    /* José andando (5-8) */
     sprite_from_text(5, "00000111" "00001111" "00003332" "00033322" "00033222" "00003322" "00000022" "00000111");
     sprite_from_text(6, "11100000" "11111110" "22200000" "32222000" "32222200" "22222000" "22220000" "31110000");
     sprite_from_text(7, "00001111" "00022113" "00022033" "00000333" "00003333" "00033330" "00333000" "00000000");
     sprite_from_text(8, "33112200" "33312200" "33330000" "33333000" "33333300" "00033330" "00000333" "00000000");
-    /* Kenta pulando (9-12) */
+    /* José pulando (9-12) */
     sprite_from_text(9, "02200111" "02201111" "01103332" "01133322" "00133222" "00113322" "00011122" "00001111");
     sprite_from_text(10, "11100000" "11111110" "22200000" "32222000" "32222200" "22222000" "22220000" "31100000");
     sprite_from_text(11, "00000111" "00000133" "00000333" "00000333" "00003333" "00033330" "00000000" "00000000");
     sprite_from_text(12, "33111022" "33311122" "33333110" "33333000" "00033300" "00003330" "00033300" "00000000");
-    /* Kuromaru (13-16) */
+    /* Cogumau (13-16) */
     sprite_from_text(13, "00000111" "00011111" "00111111" "01112111" "01112211" "11112321" "11112221" "11111111");
     sprite_from_text(14, "11100000" "11111000" "11111100" "11121110" "11221110" "12321111" "12221111" "11111111");
     sprite_from_text(15, "11111111" "01111111" "00111111" "00011111" "00003330" "00033330" "00000000" "00000000");
     sprite_from_text(16, "11111111" "11111110" "11111100" "11111000" "03330000" "03333000" "00000000" "00000000");
-    /* Kuromaru achatado (17-20) */
+    /* Cogumau achatado (17-20) */
     sprite_from_text(17, "00000000" "00000000" "00000000" "00000000" "00000000" "00000000" "00000000" "00000000");
     sprite_from_text(18, "00000000" "00000000" "00000000" "00000000" "00000000" "00000000" "00000000" "00000000");
     sprite_from_text(19, "00000000" "00000000" "00011111" "01112211" "11111111" "11111111" "03333300" "00000000");
@@ -173,6 +174,8 @@ void graficos(void) {
     tile_from_text(167, "00000000" "00000000" "00000000" "00000000" "00000000" "00000000" "11000000" "22100000");
     tile_from_text(168, "00000122" "00000011" "00000001" "00000001" "00000001" "00000001" "00000001" "00000001");
     tile_from_text(169, "22100000" "11000000" "10000000" "10000000" "10000000" "10000000" "10000000" "10000000");
+    /* letra É do nome JOSÉ (170) */
+    tile_from_text(170, "00011000" "00000000" "01111100" "01000000" "01111000" "01000000" "01111100" "00000000");
 }
 
 /* Desenha o metatile da coluna mc, linha r (4 tiles) no tilemap circular. */
@@ -267,7 +270,7 @@ void texto(char col, char lin, char* s) {
 
 /* ------------------------------------------------------------ placar */
 void hud_fixo(void) {
-    draw_text(1, 0, "KENTA", PAL3);
+    draw_text(1, 0, "JOS", PAL3); draw_tile(4, 0, E_AGUDO, PAL3);
     draw_text(10, 0, "MOEDAS", PAL3);
     draw_text(18, 0, "MUNDO", PAL3);
     draw_text(25, 0, "TEMPO", PAL3);
@@ -305,7 +308,7 @@ void preparar_fase(void) {
     hud();
 }
 
-/* Kenta bateu a cabeça no metatile na posição (x, y) do mundo. */
+/* José bateu a cabeça no metatile na posição (x, y) do mundo. */
 void cabecada(int x, int y) {
     char c; char r; char t;
     c = x >> 4; r = (y - OY) >> 4;
@@ -405,7 +408,7 @@ char passo_jogo(void) {
     }
     /* ---------- moeda saltando do bloco ---------- */
     if (mt) { mt--; my -= 2; sprite_set(7, mx + 4 - cam, my, 21, 2); } else sprite_hide(7);
-    /* ---------- desenha Kenta ---------- */
+    /* ---------- desenha José ---------- */
     if (!no_chao) t = 9;
     else if (pvx != 0) { passos++; t = (passos & 4) ? 5 : 1; }
     else t = 1;
@@ -453,7 +456,8 @@ void vitoria(void) {
     }
     hud();
     texto(9, 8, "FASE COMPLETA!");
-    texto(8, 10, "OBRIGADO, KENTA!");
+    texto(8, 10, "OBRIGADO, JOS !");
+    draw_tile(((cam >> 3) + 21) & 63, 10, E_AGUDO, PAL3);
     delay_frames(180);
 }
 
@@ -466,8 +470,8 @@ void titulo(void) {
     for (c = 0; c < 64; c++) { mapa[(12 << 7) + c] = '#'; mapa[(13 << 7) + c] = '#'; }
     for (c = 0; c < 16; c++) { meta(c, 12); meta(c, 13); }
     for (c = 6; c < 26; c++) { draw_tile(c, 4, 134, PAL0); draw_tile(c, 10, 134, PAL0); }
-    draw_text(7, 6, "W A K A T T A", PAL1);
-    draw_text(11, 8, "B R O S", PAL1);
+    draw_text(12, 6, "J O S", PAL1); draw_tile(18, 6, E_AGUDO, PAL1);
+    draw_text(12, 8, "B R O S", PAL1);
     draw_text(10, 14, "APERTE START", PAL3);
     draw_text(4, 18, "SETAS ANDAM   A PULA", PAL3);
     draw_text(4, 19, "B SEGURADO CORRE", PAL3);

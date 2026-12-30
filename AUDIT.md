@@ -273,7 +273,7 @@ THE AUTHORS…") do texto MIT padrão (D-12).
 | R7. Escopo muito grande (CPU → C → jogo de plataforma) | Alto | Marcos com critérios de aceitação objetivos e matriz de compatibilidade do C (ROADMAP) |
 | R8. `int` de 8 ou 16 bits altera todo o compilador e a biblioteca | Alto | Decidir antes de M6 (ADR-009) |
 | R9. ES Modules não carregam em `file://` | Médio | Servidor estático mínimo próprio + pacote de arquivo único opcional (ADR-011) |
-| R10. Material protegido (Wakatta Bros) | Médio | Arte, som e nomes 100% originais; registrar autoria de cada recurso |
+| R10. Material protegido (José Bros) | Médio | Arte, som e nomes 100% originais; registrar autoria de cada recurso |
 
 ---
 

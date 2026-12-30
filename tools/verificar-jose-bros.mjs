@@ -1,18 +1,18 @@
 #!/usr/bin/env node
 // =============================================================================
-// Wakatta8bits — Verificador da fase de WAKATTA BROS (não é jogado pela IDE)
+// Wakatta8bits — Verificador da fase de JOSÉ BROS (não é jogado pela IDE)
 // Desenvolvido por Prof. Dr. Eduardo Wenzel Brião.
 //
 // Prova que a fase 1-1 pode ser completada: um "piloto" que, a cada 8 quadros,
 // SALVA o estado inteiro da máquina, simula várias estratégias (correr, pular
 // em diferentes momentos...) por 70 quadros, RESTAURA o estado e segue a melhor.
 // Só lê a RAM do jogo e aperta botões — exatamente como um jogador.
-// Uso: node tools/verificar-wakatta-bros.mjs   (leva cerca de 1 a 2 minutos)
+// Uso: node tools/verificar-jose-bros.mjs   (leva cerca de 1 a 2 minutos)
 // =============================================================================
 import { readFileSync } from 'node:fs';
 import { compilarC } from '../src/compiler/compilador.js';
 import { Machine } from '../src/core/machine.js';
-const r = compilarC(readFileSync(new URL('../games/09-wakatta-bros.c', import.meta.url), 'utf8'));
+const r = compilarC(readFileSync(new URL('../games/09-jose-bros.c', import.meta.url), 'utf8'));
 const m = new Machine(); m.carregar(r.programa);
 const S = r.programa.symbols;
 const s16 = (a) => { const v = m.mem[a] | (m.mem[a + 1] << 8); return v > 32767 ? v - 65536 : v; };

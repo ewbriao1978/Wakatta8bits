@@ -58,7 +58,7 @@ Exemplos: Assembly **12**, C **07**.
 
 `sprite_set` só altera a cópia da OAM em $0200; a PPU recebe tudo de uma vez no próximo `wait_vblank()` (ou `sprite_update()`).
 
-Para personagens maiores, junte sprites: um 16 × 16 são 4 sprites de 8 × 8. Para olhar para o outro lado, use `FLIP_H` **e troque a ordem** dos sprites da esquerda e da direita (veja `sprite16` em WAKATTA BROS).
+Para personagens maiores, junte sprites: um 16 × 16 são 4 sprites de 8 × 8. Para olhar para o outro lado, use `FLIP_H` **e troque a ordem** dos sprites da esquerda e da direita (veja `sprite16` em JOSÉ BROS).
 
 Exemplos: Assembly **13** e **17**, C **08**, **09** e **12**.
 
@@ -67,7 +67,7 @@ Exemplos: Assembly **13** e **17**, C **08**, **09** e **12**.
     camera_set(cx, cy);      /* janela visível dentro do mapa de 512 × 480 */
     split_set(16);           /* as 16 primeiras linhas não rolam (placar) */
 
-Para mundos maiores que 512 pixels, desenhe as colunas novas pouco antes de elas entrarem na tela, por cima das que já saíram: o tilemap funciona como um **buffer circular** (capítulo 19). Exemplos: Assembly **16**, C **11**, jogos Nave, Shooter, Invasores e WAKATTA BROS.
+Para mundos maiores que 512 pixels, desenhe as colunas novas pouco antes de elas entrarem na tela, por cima das que já saíram: o tilemap funciona como um **buffer circular** (capítulo 19). Exemplos: Assembly **16**, C **11**, jogos Nave, Shooter, Invasores e JOSÉ BROS.
 
 ## O editor de tiles da IDE
 

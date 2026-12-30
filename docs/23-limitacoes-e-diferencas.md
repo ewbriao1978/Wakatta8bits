@@ -52,5 +52,5 @@ A pilha tem 256 bytes: recursões de algumas dezenas de níveis funcionam; cerca
 ## O que já foi verificado
 
 - 362 testes automáticos (`node --test tests/*.test.js`): instruções, assembler, hardware, compilador, todos os 30 exemplos e os 9 jogos.
-- WAKATTA BROS é completado por um piloto automático (`tools/verificar-wakatta-bros.mjs`).
+- JOSÉ BROS é completado por um piloto automático (`tools/verificar-jose-bros.mjs`).
 - A IDE foi testada no Chrome. Outros navegadores não foram testados sistematicamente.

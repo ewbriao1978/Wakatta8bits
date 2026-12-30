@@ -1,9 +1,9 @@
-/* Título: WAKATTA BROS
+/* Título: JOSÉ BROS
  * Modo: jogos
  * Nível: 4
  * Jogo de plataforma com rolagem lateral, ORIGINAL, inspirado nos clássicos
- * de 8 bits. Kenta precisa atravessar a fase 1-1 até o mastro, desviando
- * dos Kuromarus (ou pulando sobre eles), juntando moedas e acertando os
+ * de 8 bits. José precisa atravessar a fase 1-1 até o mastro, desviando
+ * dos Cogumaus (ou pulando sobre eles), juntando moedas e acertando os
  * blocos W por baixo. Personagens, arte, fase e música são originais.
  *
  * Controles: ←/→ andam · B (Z) segurado corre · A (X/Espaço) pula
@@ -21,7 +21,7 @@
  *  - Sprites 16×16 montados com 4 sprites 8×8 (espelhados com FLIP_H).
  *  - "Spawn" de inimigos quando a coluna deles é desenhada.
  *  - Música (sequenciador da biblioteca, canal Pulse 2) e efeitos sonoros.
- * O mapa da fase foi desenhado com tools/fase_wakatta_bros.py.
+ * O mapa da fase foi desenhado com tools/fase_jose_bros.py.
  * Wakatta8bits — Desenvolvido por Prof. Dr. Eduardo Wenzel Brião.
  */
 #include <wakatta.h>
@@ -31,13 +31,14 @@
 #define OY 16              /* a fase começa 16 px abaixo do topo (placar) */
 #define CAM_MAX 1792       /* (128 - 16) × 16 */
 #define POSTE_X 1927       /* x do mastro (coluna 120 × 16 + 7): linha de chegada */
+#define E_AGUDO 170        /* tile do É: a fonte do hardware não tem acentos */
 #define MAXI 4             /* inimigos ativos ao mesmo tempo */
 #define GRAV 3
 #define PULO -72
 #define PULO_CORRENDO -80
 
 /* Legenda: . vazio  # chão  B tijolo  W bloco-W (moeda)  K bloco duro
- *          c moeda  G Kuromaru  | mastro  T topo do mastro  ~ nuvem  w arbusto */
+ *          c moeda  G Cogumau  | mastro  T topo do mastro  ~ nuvem  w arbusto */
 const char NIVEL[] =
 {NIVEL};
 
@@ -73,8 +74,8 @@ void graficos(void) {
     palette_set(5, 0x49); palette_set(6, 0x37); palette_set(7, 0x23);     /* PAL1: bloco W, moedas */
     palette_set(9, 0x77); palette_set(10, 0x7B); palette_set(11, 0x73);   /* PAL2: grama, arbusto, mastro */
     palette_set(13, WHITE); palette_set(14, 0xAD); palette_set(15, GRAY); /* PAL3: nuvens e placar */
-    palette_set(17, 0x17); palette_set(18, 0x2C); palette_set(19, 0xB3);  /* Kenta */
-    palette_set(21, 0xD3); palette_set(22, WHITE); palette_set(23, BLACK);/* Kuromaru */
+    palette_set(17, 0x17); palette_set(18, 0x2C); palette_set(19, 0xB3);  /* José */
+    palette_set(21, 0xD3); palette_set(22, WHITE); palette_set(23, BLACK);/* Cogumau */
     palette_set(25, 0x37); palette_set(26, 0x49); palette_set(27, 0x4D);  /* moeda */
     palette_set(29, YELLOW); palette_set(30, WHITE); palette_set(31, 0x77);/* bandeira */
 {ARTE}
@@ -172,7 +173,7 @@ void texto(char col, char lin, char* s) {
 
 /* ------------------------------------------------------------ placar */
 void hud_fixo(void) {
-    draw_text(1, 0, "KENTA", PAL3);
+    draw_text(1, 0, "JOS", PAL3); draw_tile(4, 0, E_AGUDO, PAL3);
     draw_text(10, 0, "MOEDAS", PAL3);
     draw_text(18, 0, "MUNDO", PAL3);
     draw_text(25, 0, "TEMPO", PAL3);
@@ -210,7 +211,7 @@ void preparar_fase(void) {
     hud();
 }
 
-/* Kenta bateu a cabeça no metatile na posição (x, y) do mundo. */
+/* José bateu a cabeça no metatile na posição (x, y) do mundo. */
 void cabecada(int x, int y) {
     char c; char r; char t;
     c = x >> 4; r = (y - OY) >> 4;
@@ -310,7 +311,7 @@ char passo_jogo(void) {
     }
     /* ---------- moeda saltando do bloco ---------- */
     if (mt) { mt--; my -= 2; sprite_set(7, mx + 4 - cam, my, 21, 2); } else sprite_hide(7);
-    /* ---------- desenha Kenta ---------- */
+    /* ---------- desenha José ---------- */
     if (!no_chao) t = 9;
     else if (pvx != 0) { passos++; t = (passos & 4) ? 5 : 1; }
     else t = 1;
@@ -358,7 +359,8 @@ void vitoria(void) {
     }
     hud();
     texto(9, 8, "FASE COMPLETA!");
-    texto(8, 10, "OBRIGADO, KENTA!");
+    texto(8, 10, "OBRIGADO, JOS !");
+    draw_tile(((cam >> 3) + 21) & 63, 10, E_AGUDO, PAL3);
     delay_frames(180);
 }
 
@@ -371,8 +373,8 @@ void titulo(void) {
     for (c = 0; c < 64; c++) { mapa[(12 << 7) + c] = '#'; mapa[(13 << 7) + c] = '#'; }
     for (c = 0; c < 16; c++) { meta(c, 12); meta(c, 13); }
     for (c = 6; c < 26; c++) { draw_tile(c, 4, 134, PAL0); draw_tile(c, 10, 134, PAL0); }
-    draw_text(7, 6, "W A K A T T A", PAL1);
-    draw_text(11, 8, "B R O S", PAL1);
+    draw_text(12, 6, "J O S", PAL1); draw_tile(18, 6, E_AGUDO, PAL1);
+    draw_text(12, 8, "B R O S", PAL1);
     draw_text(10, 14, "APERTE START", PAL3);
     draw_text(4, 18, "SETAS ANDAM   A PULA", PAL3);
     draw_text(4, 19, "B SEGURADO CORRE", PAL3);

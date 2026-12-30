@@ -596,11 +596,11 @@ O besouro vira se houver parede à frente **ou se o chão acabar** (`!solido(…
 - Pulo mais alto (`PULO -70`) ou gravidade de Lua (`GRAVIDADE 1`).
 - Besouros vermelhos: só as gavetas 21–23.
 
-## 9. WAKATTA BROS {#jogo-09}
+## 9. JOSÉ BROS {#jogo-09}
 
 **Como jogar:** ←/→ andam; B (Z) segurado corre; A pula (segure para ir mais alto); START pausa. Chegue ao mastro.
 
-O arquivo `games/09-wakatta-bros.c` é **gerado** a partir de `tools/wakatta-bros/modelo.c` (veja o [capítulo 19](19-wakatta-bros.md)). Para estudar, leia o `.c` pela IDE; para alterar permanentemente, edite o modelo.
+O arquivo `games/09-jose-bros.c` é **gerado** a partir de `tools/jose-bros/modelo.c` (veja o [capítulo 19](19-jose-bros.md)). Para estudar, leia o `.c` pela IDE; para alterar permanentemente, edite o modelo.
 
 ### Mapa de recursos
 
@@ -611,19 +611,19 @@ O arquivo `games/09-wakatta-bros.c` é **gerado** a partir de `tools/wakatta-bro
 | `PAL1` fundo | 5, 6, 7 | amarelo, âmbar, marrom | bloco W e moedas |
 | `PAL2` fundo | 9, 10, 11 | verdes | grama, arbusto, mastro |
 | `PAL3` fundo | 13, 14, 15 | branco, azul-claro, cinza | nuvens, placar, textos |
-| `PAL0` sprite | 17, 18, 19 | vermelho, pele, azul | Kenta (faixa, pele, macacão) |
-| `PAL1` sprite | 21, 22, 23 | violeta, branco, preto | Kuromaru |
+| `PAL0` sprite | 17, 18, 19 | vermelho, pele, azul | José (faixa, pele, macacão) |
+| `PAL1` sprite | 21, 22, 23 | violeta, branco, preto | Cogumau |
 | `PAL2` sprite | 25, 26, 27 | âmbar e amarelos | moeda que salta do bloco |
 | `PAL3` sprite | 29, 30, 31 | amarelo, branco, verde | bandeira do mastro |
 
-Desenhos de sprite: 1–4 Kenta parado, 5–8 andando, 9–12 pulando, 13–16 Kuromaru, 17–20 Kuromaru achatado, 21 moeda, 22–23 bandeira. Cada personagem 16 × 16 usa **4 desenhos seguidos** (em cima à esquerda, em cima à direita, embaixo à esquerda, embaixo à direita).
+Desenhos de sprite: 1–4 José parado, 5–8 andando, 9–12 pulando, 13–16 Cogumau, 17–20 Cogumau achatado, 21 moeda, 22–23 bandeira. Cada personagem 16 × 16 usa **4 desenhos seguidos** (em cima à esquerda, em cima à direita, embaixo à esquerda, embaixo à direita).
 
 | Vagas | Uso |
 |---|---|
-| 0 a 3 | Kenta (vaga 0 é a de menor número: ele fica na frente de tudo) |
+| 0 a 3 | José (vaga 0 é a de menor número: ele fica na frente de tudo) |
 | 5, 6 | bandeira (só na vitória) |
 | 7 | moeda saltando |
-| 8 a 23 | 4 Kuromarus × 4 vagas (inimigo `i` usa as vagas `8 + i * 4` a `11 + i * 4`) |
+| 8 a 23 | 4 Cogumaus × 4 vagas (inimigo `i` usa as vagas `8 + i * 4` a `11 + i * 4`) |
 
 ### Metatiles: cada letra vira 4 tiles
 
@@ -645,7 +645,7 @@ Cada letra escolhe **o primeiro desenho** (`b`) e **a subpaleta** (`pal`); os 4 
 
 A fase tem 2 048 pixels; o tilemap, 512. `passo_jogo()`:
 
-1. Move a câmera se Kenta passar de 112 pixels da borda esquerda: `cam = px - 112`.
+1. Move a câmera se José passar de 112 pixels da borda esquerda: `cam = px - 112`.
 2. `scroll_set(cam & 511, 0)`.
 3. Se a coluna `prox_col` está para entrar na tela, desenha **metade** dela (7 metatiles) neste quadro e a outra metade no próximo — desenhar 56 tiles de uma vez estouraria o tempo de um quadro.
 
@@ -668,15 +668,15 @@ void sprite16(char s, int x, int y, char t, char at) {
 }
 ```
 
-`FLIP_H` espelha cada pedaço de 8 × 8, mas não troca as posições: por isso, olhando para a esquerda, o desenho `t` (que era a metade esquerda) vai para `x + 8`. O atributo `at` carrega subpaleta e espelho juntos: os Kuromarus usam `FLIP_H | 1` ou `1` (subpaleta de sprite 1), alternando a cada 8 quadros para parecer que andam.
+`FLIP_H` espelha cada pedaço de 8 × 8, mas não troca as posições: por isso, olhando para a esquerda, o desenho `t` (que era a metade esquerda) vai para `x + 8`. O atributo `at` carrega subpaleta e espelho juntos: os Cogumaus usam `FLIP_H | 1` ou `1` (subpaleta de sprite 1), alternando a cada 8 quadros para parecer que andam.
 
 ### Inimigos que nascem com o cenário
 
-Ao desenhar uma coluna, `desenhar_meia_coluna` procura a letra `G`: troca por `.` e chama `criar_inimigo` na posição correspondente. Os Kuromarus aparecem logo antes de entrar na tela e somem quando ficam 32 pixels para trás. Pisar em um (`pvy > 0` e Kenta acima) o achata por 30 quadros (desenhos 19 e 20).
+Ao desenhar uma coluna, `desenhar_meia_coluna` procura a letra `G`: troca por `.` e chama `criar_inimigo` na posição correspondente. Os Cogumaus aparecem logo antes de entrar na tela e somem quando ficam 32 pixels para trás. Pisar em um (`pvy > 0` e José acima) o achata por 30 quadros (desenhos 19 e 20).
 
 ### Experimente
 
-- Kenta de outra cor: só as gavetas 17–19.
-- Kuromarus azuis: só as gavetas 21–23.
+- José de outra cor: só as gavetas 17–19.
+- Cogumaus azuis: só as gavetas 21–23.
 - Mude o céu ao chegar perto do mastro (`palette_set(0, …)` quando `cam > 1500`).
-- Edite o mapa em `tools/fase_wakatta_bros.py` e gere o jogo de novo.
+- Edite o mapa em `tools/fase_jose_bros.py` e gere o jogo de novo.

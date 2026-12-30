@@ -624,7 +624,7 @@ void boneco16(char s, int x, int y, char t, char at) {
 }
 ```
 
-Por que trocar as metades? `FLIP_H` espelha **cada** sprite de 8 × 8, mas não troca a posição deles; sem a troca, o boneco ficaria "partido". É a função `sprite16` do WAKATTA BROS ([capítulo 26](26-jogos-passo-a-passo.md)).
+Por que trocar as metades? `FLIP_H` espelha **cada** sprite de 8 × 8, mas não troca a posição deles; sem a troca, o boneco ficaria "partido". É a função `sprite16` do JOSÉ BROS ([capítulo 26](26-jogos-passo-a-passo.md)).
 
 ## 10. Erros comuns: sintoma → causa → solução
 

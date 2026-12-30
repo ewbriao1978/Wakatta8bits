@@ -233,7 +233,7 @@ compatibilidade binária. Falta escolher a "cara" da linguagem de montagem.
 | Alternativa | Vantagens | Desvantagens |
 |---|---|---|
 | **`char` = 8, `int` = 16 bits** | Conforme o padrão C (`int` ≥ 16); coordenadas > 255 (cenários maiores que a tela); igual ao cc65 | Gerador de código mais trabalhoso; aritmética de `int` mais lenta |
-| `int` = 8 bits | Assembly gerado curto e fácil de ler | Não é C; `int x = 300` estoura; mundo do Wakatta Bros > 256 px exige truques |
+| `int` = 8 bits | Assembly gerado curto e fácil de ler | Não é C; `int x = 300` estoura; mundo do José Bros > 256 px exige truques |
 
 **Recomendação:** `char`/`unsigned char` = 8, `int`/`unsigned` = 16. O professor pode usar
 `char` nas primeiras aulas para mostrar o Assembly mais curto, e a matriz de compatibilidade
@@ -277,5 +277,5 @@ modo `n,S`; IR de três endereços; matriz de compatibilidade da linguagem em
 
 Editor próprio: `<textarea>` com camada de destaque sincronizada, numeração de linhas,
 marcação de erro e *gutter* de breakpoints. Evita dependência externa (regra 5). Se o
-desempenho com arquivos grandes (o Wakatta Bros) se mostrar insuficiente em M2, avalia-se
+desempenho com arquivos grandes (o José Bros) se mostrar insuficiente em M2, avalia-se
 o CodeMirror 6 vendorizado (sem CDN), com justificativa registrada aqui.

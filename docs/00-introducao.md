@@ -50,7 +50,7 @@ O professor encontra no capítulo [22 — Guia do professor](22-guia-do-professo
 3. Clique em **⚙ Compilar** — o programa é carregado, mas **não** executa. Clique em **⏭ Passo** (ou tecle F10) várias vezes, ou em **⏯ Passo a passo** para a IDE avançar sozinha, e observe os registradores e bytes alterados ficarem destacados nas abas **CPU** e **Memória**.
 4. Troque para o modo **C**, abra **"01 — Olá, Wakatta C"**, compile e clique em **▶ Executar**. A mensagem aparece no **Console**.
 5. Abra a aba **C → Assembly** e veja as instruções que a CPU realmente executa.
-6. No modo **Jogos**, abra **WAKATTA BROS**, clique em **▶ Executar**, depois na tela, e aperte **Enter** (START).
+6. No modo **Jogos**, abra **JOSÉ BROS**, clique em **▶ Executar**, depois na tela, e aperte **Enter** (START).
 
 ## Organização desta documentação
 
@@ -75,7 +75,7 @@ O professor encontra no capítulo [22 — Guia do professor](22-guia-do-professo
 | 16 | [Biblioteca wakatta.h](16-biblioteca-wakatta-h.md) |
 | 17 | [O laço de jogo](17-laco-de-jogo.md) |
 | 18 | [Os jogos explicados](18-jogos-explicados.md) |
-| 19 | [WAKATTA BROS por dentro](19-wakatta-bros.md) |
+| 19 | [JOSÉ BROS por dentro](19-jose-bros.md) |
 | 20 | [Depuração](20-depuracao.md) |
 | 21 | [Exercícios](21-exercicios.md) |
 | 22 | [Guia do professor](22-guia-do-professor.md) |

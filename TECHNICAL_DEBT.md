@@ -50,7 +50,7 @@ cada um vira um teste de regressão.
 | D-36 | `switch` sempre gera cadeia de comparações (custo linear no número de casos) | jogos com muitos estados gastam ciclos | tabela de saltos para casos densos (é o exercício 28) |
 | D-31 | Vetores locais são estáticos (funções não reentrantes) | recursão com vetores locais falha silenciosamente na lógica | alocar na pilha |
 | D-32 | Ponteiro para função dá a mensagem genérica "Nome esperado na declaração" | mensagem pouco clara | detectar no parser |
-| D-33 | WAKATTA BROS é montado por `tools/wakatta-bros/montar.py` (modelo + arte + fase); editar o `.c` gerado direto desincroniza o modelo | baixo | **paga**: `montar.py` reproduz o jogo byte a byte; editar `modelo.c` e rodar `--gravar` |
+| D-33 | JOSÉ BROS é montado por `tools/jose-bros/montar.py` (modelo + arte + fase); editar o `.c` gerado direto desincroniza o modelo | baixo | **paga**: `montar.py` reproduz o jogo byte a byte; editar `modelo.c` e rodar `--gravar` |
 | D-34 | Nenhum dispositivo gera IRQ | vetor sem uso | timer programável |
 | D-35 | Sem teste automatizado da interface (DOM) | regressões visuais só por checklist | testes com navegador *headless* |
 

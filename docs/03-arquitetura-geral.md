@@ -60,6 +60,6 @@ A máquina é **determinística**: com o mesmo programa e as mesmas teclas, ela 
 | `lib` | `wakatta.h` e `wakatta.c` (biblioteca padrão escrita em Wakatta C) |
 | `examples`, `games` | programas de exemplo e jogos |
 | `tests` | testes automáticos (`node --test tests/*.test.js`) |
-| `tools` | build, gerador desta referência da ISA, verificador de WAKATTA BROS |
+| `tools` | build, gerador desta referência da ISA, verificador de JOSÉ BROS |
 
 O núcleo **não conhece o navegador**: a mesma máquina roda na IDE e nos testes em Node.js.

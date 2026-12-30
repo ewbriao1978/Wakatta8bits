@@ -40,7 +40,7 @@ Os exercícios estão organizados por capítulo e por dificuldade (★ a ★★�
 22. ★★ Breakout: adicione uma terceira vida e mostre-a no placar.
 23. ★★ Invasores: faça as naves da última linha valerem o dobro.
 24. ★★ Plataforma: crie uma terceira fase.
-25. ★★★ WAKATTA BROS: adicione um segundo tipo de inimigo que pula.
+25. ★★★ JOSÉ BROS: adicione um segundo tipo de inimigo que pula.
 26. ★★★ Crie um jogo seu do zero (sugestões: Frogger, Tetris, Space Race) dentro do orçamento de 29 868 ciclos. Meça a carga com a aba CPU.
 
 ## Wakatta C: struct e switch (capítulo 15)

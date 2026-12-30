@@ -2,6 +2,12 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Datas no formato AAAA-MM-DD.
 
+## [1.4.1] — 2026-12-29
+
+### Alterado
+- O jogo 9, antes WAKATTA BROS, agora se chama **JOSÉ BROS**: o herói Kenta virou **José**, e os Kuromarus, **Cogumaus**. Arquivos renomeados: `games/09-jose-bros.c`, `docs/19-jose-bros.md`, `tools/jose-bros/`, `tools/fase_jose_bros.py` e `tools/verificar-jose-bros.mjs`. Regras, fase, arte e música não mudaram.
+- O tile 170 do jogo desenha o "É", porque a fonte do hardware não tem acentos.
+
 ## [1.4.0] — 2026-12-14
 
 ### Adicionado

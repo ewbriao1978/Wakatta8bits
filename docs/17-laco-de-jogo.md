@@ -38,7 +38,7 @@ Tudo entre dois `wait_vblank()` precisa caber em um quadro. Se passar, o jogo pe
 | Invasores | ~4 500 ciclos |
 | Shooter vertical | ~10 400 ciclos (35 %) |
 | Plataforma | ~11 700 ciclos (39 %) |
-| WAKATTA BROS | até ~25 000 ciclos nos quadros mais pesados |
+| JOSÉ BROS | até ~25 000 ciclos nos quadros mais pesados |
 
 Só telas de carregamento (montar uma fase, gerar um labirinto) passam do orçamento — e isso é aceitável porque o jogador não está jogando naquele instante.
 
@@ -46,7 +46,7 @@ Só telas de carregamento (montar uma fase, gerar um labirinto) passam do orçam
 
 - **Desenhe só o que mudou.** O tilemap "lembra" o cenário; redesenhe só o placar quando os pontos mudam.
 - **Use `char`** em contadores, índices e coordenadas pequenas.
-- **Divida o trabalho grande** entre quadros: WAKATTA BROS desenha cada coluna nova da fase em duas metades.
+- **Divida o trabalho grande** entre quadros: JOSÉ BROS desenha cada coluna nova da fase em duas metades.
 - **Use o hardware**: mover 40 naves dos Invasores pelo scroll custa duas escritas; mover 40 sprites custaria ~7 000 ciclos.
 - **Use tabelas** em vez de contas: o Shooter usa uma tabela de seno de 32 posições.
 - **Evite `*`, `/` e `%` gerais** no laço; prefira potências de 2 (`x >> 3`, `x & 7`) ou constantes pequenas.
@@ -61,7 +61,7 @@ A CPU não tem números fracionários. Para movimentos suaves, guarde a posiçã
     y16 = y16 + vy;
     y = y16 >> 4;               /* pixel real */
 
-É o que fazem Plataforma, Nave e WAKATTA BROS.
+É o que fazem Plataforma, Nave e JOSÉ BROS.
 
 ## Estados do jogo
 

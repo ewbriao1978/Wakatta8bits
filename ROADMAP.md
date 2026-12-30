@@ -26,7 +26,7 @@ e está documentado. Interface sem teste não conta.
 | M6c | parcial | pré-processador (`#include <wakatta.h>`, `#define`, `#ifdef`); **sem** multiarquivo nem linker |
 | M7 | concluído | `wakatta.h` com custos medidos |
 | M8 | concluído | 8 jogos em C, todos com teste *headless* (nenhuma versão em ASM); jogos ainda usam vetores paralelos |
-| M9 | concluído | WAKATTA BROS fase 1-1, completada por piloto automático |
+| M9 | concluído | JOSÉ BROS fase 1-1, completada por piloto automático |
 | M10 | concluído | capítulos 00–23, FAQ, glossário |
 | M11 | parcial | testes verdes; navegadores além do Chrome **não testados**; **não publicado** (aguarda autorização) |
 
@@ -34,7 +34,7 @@ e está documentado. Interface sem teste não conta.
 1. ~~`struct` e `switch` no Wakatta C~~ — feito na v1.1.0.
 2. Projetos com vários arquivos e linker educacional.
 3. Teste sistemático em Firefox, Edge e Safari.
-4. Segunda fase de WAKATTA BROS.
+4. Segunda fase de JOSÉ BROS.
 5. Publicação estática (somente com autorização do professor).
 
 ---
@@ -51,7 +51,7 @@ M0 Auditoria/especificação
                └─► M6b etapa intermediária (arrays, ponteiros, structs)      │
                         └─► M7 Bibliotecas (gráfica/entrada/som/jogo) ◄── M3, M4, M5
                                  └─► M8 Jogos simples
-                                          └─► M9 Wakatta Bros ◄── M6c (avançado, se necessário)
+                                          └─► M9 José Bros ◄── M6c (avançado, se necessário)
                                                    └─► M11 Testes finais, otimização, publicação
  M10 Documentação profunda: contínua desde M1 (cada marco entrega seus capítulos);
      o marco M10 consolida, revisa e completa os guias transversais.
@@ -88,7 +88,7 @@ são sessões de trabalho de implementação e validação: estimativa, não pro
 | **M7** | `wakatta.h` + runtime: gráfica, entrada, som (incluindo sequenciador musical), jogo (colisão, animação, `random`, `timer`); assinaturas, limites e custo em ciclos documentados | Cada função com teste no emulador; exemplos C 7–11 | M3, M4, M5, M6b | **G** · 3–5 |
 | **M8** | Pong, Snake, Breakout, invasores espaciais, labirinto, shooter vertical, nave, plataforma simples (em C; versões ASM selecionadas) | Cada jogo com teste *headless* (entradas gravadas → estado/hash esperado); créditos | M7 | **G** · 5–8 |
 | **M6c** | Pré-processador, `#include`, módulos, linker educacional, depuração C | Projetos multiarquivo testados | M6b | **G** · 3–4 (pode ser antecipado se M9 exigir) |
-| **M9** | **Wakatta Bros** (original): física, câmera, fases maiores que a tela, inimigos, moedas, vidas, telas de início/pausa/fim/conclusão, música e efeitos; pixel art original | Testes *headless* de física, colisão e conclusão de fase; desempenho ≤ orçamento de ciclos por quadro; nenhum recurso de terceiros | M8 (M6c opcional) | **GG** · 6–10 |
+| **M9** | **José Bros** (original): física, câmera, fases maiores que a tela, inimigos, moedas, vidas, telas de início/pausa/fim/conclusão, música e efeitos; pixel art original | Testes *headless* de física, colisão e conclusão de fase; desempenho ≤ orçamento de ciclos por quadro; nenhum recurso de terceiros | M8 (M6c opcional) | **GG** · 6–10 |
 | **M10** | Consolidação dos capítulos 00–23; manuais (usuário, instalação, desenvolvimento, ISA, compilador, biblioteca); guia do professor; atividades; FAQ; glossário | Cada capítulo com o roteiro da §16; todo código da documentação é extraído e testado | contínuo | **G** · 4–6 |
 | **M11** | Bateria final, otimização, página institucional, pacote estático, checklist de publicação | Todos os testes verdes; checklist de navegadores (Chrome, Firefox, Edge, Safari recente); **publicação só com autorização do professor** | todos | **M** · 2–3 |
 
@@ -116,5 +116,5 @@ M6a–M6b em paralelo.
 4. Som — **pronto**
 5. Compilador Wakatta C — **pronto (sem struct/switch)**
 6. Bibliotecas e jogos — **pronto**
-7. Wakatta Bros — **pronto (1 fase)**
+7. José Bros — **pronto (1 fase)**
 8. Documentação completa — **pronta**; publicação — **aguarda autorização**
