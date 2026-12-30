@@ -51,6 +51,6 @@ A pilha tem 256 bytes: recursões de algumas dezenas de níveis funcionam; cerca
 
 ## O que já foi verificado
 
-- 383 testes automáticos (`node --test tests/*.test.js`): instruções, assembler, hardware, compilador, todos os 31 exemplos e os 9 jogos.
+- 421 testes automáticos (`node --test tests/*.test.js`): instruções, assembler, hardware, compilador, todos os 31 exemplos e os 10 jogos.
 - JOSÉ BROS é completado por um piloto automático (`tools/verificar-jose-bros.mjs`).
 - A IDE foi testada no Chrome. Outros navegadores não foram testados sistematicamente.

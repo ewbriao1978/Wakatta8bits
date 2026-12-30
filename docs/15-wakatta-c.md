@@ -145,3 +145,7 @@ Uma `struct` agrupa variáveis relacionadas — é o jeito natural de descrever 
     }
 
 Jogos normalmente nunca retornam de `main`: ficam num `while (1)` com `wait_vblank()` (capítulo 17).
+
+## `#pragma otimizar`
+
+Escrita no alto do arquivo, esta linha liga um otimizador mais forte, que retira contas repetidas e resultados que ninguém usa. O programa fica cerca de 19% menor e faz a mesma coisa. Use quando faltar espaço na ROM. Ela vem desligada porque o Assembly resultante é mais difícil de ler. O jogo do capítulo [29](29-curto-circuito-3d.md) só cabe na ROM por causa dela.

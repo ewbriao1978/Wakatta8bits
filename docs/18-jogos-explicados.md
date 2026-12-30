@@ -79,6 +79,12 @@ Controles comuns: setas movem, **A** = X/Espaço, **B** = Z, **START** = Enter (
 
 O jogo mais completo, com rolagem lateral: veja o capítulo [19](19-jose-bros.md).
 
+## 10. CURTO-CIRCUITO
+
+**Conceitos**: 3D por lançamento de raios, tabelas, duas páginas de vídeo, máquina de estados.
+
+Tiro em primeira pessoa com 64 fases. O capítulo [29](29-curto-circuito-3d.md) explica desde o começo, com um programa pequeno para construir em aula.
+
 ## Como estudar um jogo
 
 1. Jogue.

@@ -14,8 +14,8 @@ const { markdownParaHtml } = await import('../src/ide/documentacao.js');
 const DIR = new URL('../docs/', import.meta.url);
 const arquivos = readdirSync(DIR).filter((f) => f.endsWith('.md'));
 
-test('há os capítulos 00 a 28, FAQ e glossário', () => {
-  for (let n = 0; n <= 28; n++) {
+test('há os capítulos 00 a 29, FAQ e glossário', () => {
+  for (let n = 0; n <= 29; n++) {
     const p = String(n).padStart(2, '0') + '-';
     assert.ok(arquivos.some((f) => f.startsWith(p)), `falta o capítulo ${p}`);
   }
@@ -67,7 +67,7 @@ test('cada exemplo (C e Assembly) e cada jogo tem sua seção passo a passo', ()
 // compilar e rodar: o capítulo 24 é usado para construir um sprite ao vivo em aula.
 const { compilarC } = await import('../src/compiler/compilador.js');
 const { Machine } = await import('../src/core/machine.js');
-for (const f of arquivos.filter((x) => /^2[4-68]-/.test(x))) {
+for (const f of arquivos.filter((x) => /^2[4-689]-/.test(x))) {
   const md = readFileSync(new URL(f, DIR), 'utf8');
   const programas = [...md.matchAll(/```c\n([\s\S]*?)```/g)].map((m) => m[1]).filter((c) => c.trimStart().startsWith('#include'));
   programas.forEach((fonte, k) => {

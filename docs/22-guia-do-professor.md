@@ -41,6 +41,10 @@ Para os exemplos e jogos prontos, os capítulos [25](25-exemplos-c-passo-a-passo
 
 O capítulo [28](28-cubo-3d.md) liga trigonometria e arquitetura: como obter seno e cosseno numa CPU que só soma, e como girar um cubo em perspectiva. A seção 14 traz um roteiro para duas aulas.
 
+## Um mundo 3D em primeira pessoa
+
+O capítulo [29](29-curto-circuito-3d.md) parte de um labirinto em papel quadriculado e chega a um jogo 3D. Serve para perspectiva, tabelas pré-calculadas, troca de memória por velocidade e máquinas de estados. A seção 13 traz um roteiro para duas aulas.
+
 ## Atividades práticas
 
 - **Rastreamento**: dê um programa curto e peça a tabela de A, X, Y, flags e ciclos após cada instrução. A IDE confere a resposta (Passo + aba CPU).

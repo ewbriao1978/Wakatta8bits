@@ -13,6 +13,7 @@ import { analisarSemantica } from './sema.js';
 import { gerarCodigo } from './codegen.js';
 import { RUNTIME_INICIO, textoAjudantes } from './runtime.js';
 import { otimizar } from './otimizador.js';
+import { otimizarTudo } from './otimizador_total.js';
 import { montar, ErroMontagem } from '../tools/assembler.js';
 import { BIBLIOTECA } from '../generated/assets.js';
 
@@ -46,7 +47,9 @@ export function compilarC(fonte, opcoes = {}) {
   const ast = analisar(tokens);
   const sem = analisarSemantica(ast);
   const ger = gerarCodigo(sem, { runtimeInicio: RUNTIME_INICIO, ajudantes: textoAjudantes });
-  const asm = opcoes.semOtimizacao ? ger.asm : otimizar(ger.asm);
+  // #pragma otimizar: programas grandes trocam a clareza do Assembly por tamanho e velocidade
+  const total = opcoes.otimizarTudo ?? /^[ \t]*#[ \t]*pragma[ \t]+otimizar\b/m.test(fonte);
+  const asm = opcoes.semOtimizacao ? ger.asm : total ? otimizarTudo(otimizar(ger.asm)) : otimizar(ger.asm);
   let programa;
   try {
     programa = montar(asm);

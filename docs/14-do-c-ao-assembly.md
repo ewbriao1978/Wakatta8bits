@@ -9,6 +9,7 @@ O compilador Wakatta C foi escrito em JavaScript para este laboratório (`src/co
       → análise semântica (tipos, declarações, erros)          sema.js
       → geração de código (AST → Assembly comentado)           codegen.js
       → otimização de janela (peephole)                        otimizador.js
+      → otimização completa, só com #pragma otimizar           otimizador_total.js
       → assembler         (Assembly → bytes)                   ../tools/assembler.js
     programa na ROM
 

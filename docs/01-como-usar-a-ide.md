@@ -27,7 +27,7 @@ A IDE (`ide.html`) funciona inteiramente no navegador. Ela abre até por duplo c
 | **Hardware** | Assembly | programas curtos para ver registradores, memória e barramento | Barramento |
 | **Assembly** | Assembly | laços, sub-rotinas, gráficos, som, interrupções | CPU |
 | **C** | Wakatta C | do "olá" até colisão e rolagem | C → Assembly |
-| **Jogos** | Wakatta C | os 9 jogos completos | CPU |
+| **Jogos** | Wakatta C | os 10 jogos completos | CPU |
 
 Cada modo guarda **o seu próprio código** automaticamente. Trocar de modo não apaga nada.
 

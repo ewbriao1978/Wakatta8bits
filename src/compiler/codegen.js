@@ -678,6 +678,7 @@ export function gerarCodigo(sem, opcoes = {}) {
         linhaC(c.tok);
         comentario('asm (código do programador)');
         for (const l of c.texto.split('\n')) if (l.trim()) linhas.push('        ' + l.trim());
+        comentario('fim do asm');
         return;
     }
     erro(`Comando não suportado (${c.n}).`, c.tok);

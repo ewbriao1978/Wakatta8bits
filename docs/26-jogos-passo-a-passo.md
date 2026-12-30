@@ -680,3 +680,7 @@ Ao desenhar uma coluna, `desenhar_meia_coluna` procura a letra `G`: troca por `.
 - Cogumaus azuis: só as gavetas 21–23.
 - Mude o céu ao chegar perto do mastro (`palette_set(0, …)` quando `cam > 1500`).
 - Edite o mapa em `tools/fase_jose_bros.py` e gere o jogo de novo.
+
+## 10 — CURTO-CIRCUITO
+
+O jogo 3D em primeira pessoa tem um capítulo só para ele, que começa do zero: veja o [29](29-curto-circuito-3d.md#jogo-10).

@@ -16,11 +16,13 @@
 | **Compilador** | programa que traduz uma linguagem de alto nível (C) para Assembly |
 | **Complemento de dois** | representação de números negativos em binário |
 | **crt0** | código de partida que prepara a memória e chama `main` |
+| **DDA** | jeito de seguir uma reta num quadriculado saltando de linha em linha (capítulo 29) |
 | **DMA** | *Direct Memory Access*: cópia de bloco feita pelo hardware sem a CPU executar instruções |
 | **Envelope** | variação automática do volume de uma nota ao longo do tempo |
 | **E/S mapeada em memória** | dispositivos acessados por endereços, com as mesmas instruções de memória |
 | **Flag** | bit do registrador P que indica uma condição do último resultado |
 | **Little-endian** | ordem em que o byte baixo de um número de 16 bits vem primeiro |
+| **Máquina de estados** | objeto que está sempre em um de poucos estados e muda por regras simples, como um inimigo que dorme, caça ou ataca |
 | **Metatile** | bloco maior (ex.: 16 × 16) formado por vários tiles |
 | **NMI** | *Non-Maskable Interrupt*: interrupção que não pode ser desligada pela flag I; aqui, gerada no VBlank |
 | **Opcode** | código numérico de uma instrução |
@@ -36,6 +38,7 @@
 | **Ponto fixo** | guardar números com vírgula em inteiros, multiplicados por uma escala combinada (capítulo 28) |
 | **PPU** | *Picture Processing Unit*: o processador de vídeo (capítulo 11) |
 | **Quadro** | uma imagem completa da tela; 60 por segundo |
+| **Raycasting** | desenhar um mapa plano em 3D lançando um raio por coluna da tela: perto é alto, longe é baixo (capítulo 29) |
 | **Registrador** | pequena memória dentro da CPU (A, X, Y, SP, PC, P) |
 | **ROM** | memória somente de leitura; aqui guarda o programa |
 | **Scroll** | deslocamento da área visível sobre o tilemap |

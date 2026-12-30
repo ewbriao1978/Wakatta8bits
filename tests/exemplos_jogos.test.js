@@ -83,6 +83,8 @@ describe('Jogos (rodam como programas da máquina virtual)', () => {
       const { m, parada, cargas } = rodar(r.programa, 1500, botoes);
       assert.equal(parada.tipo, 'quadro', `jogo parou: ${JSON.stringify(parada)}`);
       assert.deepEqual(m.avisos, [], 'nenhum acesso inválido à memória');
+      // o 10 desenha cada imagem em ~3 quadros, de propósito: ritmo medido em curto_circuito.test.js
+      if (f.startsWith('10')) return;
       const lentos = cargas.filter(c => c > TEMPO.CICLOS_POR_QUADRO).length;
       assert.ok(lentos < 60, `quadros acima do orçamento: ${lentos} (só telas de carregamento podem passar)`);
     });

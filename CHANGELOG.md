@@ -2,6 +2,16 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/). Datas no formato AAAA-MM-DD.
 
+## [1.6.0] — 2026-12-29
+
+### Adicionado
+- **Jogo 10 — CURTO-CIRCUITO**: tiro em primeira pessoa em 3D, com 64 fases (8 mundos), 6 inimigos, 2 chefes, 3 armas, cartões, passagens secretas, mapa e senhas. Nome, personagens, arte, fases e música originais. De 16 a 20 imagens por segundo.
+- **Capítulo 29 — CURTO-CIRCUITO: um jogo 3D em primeira pessoa**: parte de um labirinto em papel quadriculado, constrói um 3D pequeno só em C e explica os truques do jogo, com experimentos e roteiro de aula.
+- `#pragma otimizar`: otimizador completo e opcional do compilador (cerca de 19% menor).
+- Teste do pacote final (`dist/`), que compila todos os exemplos e jogos como a página faz.
+- `tools/verificar-curto-circuito.mjs`: piloto automático que termina as fases usando só os botões.
+- Testes do jogo e do otimizador (cada exemplo C e cada jogo dá o mesmo resultado com e sem ele).
+
 ## [1.5.0] — 2026-12-29
 
 ### Adicionado

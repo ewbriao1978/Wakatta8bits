@@ -75,11 +75,13 @@ const MODULOS = [
   'src/tools/assembler.js', 'src/tools/disasm.js',
   'src/generated/assets.js',
   'src/compiler/lexer.js', 'src/compiler/parser.js', 'src/compiler/sema.js', 'src/compiler/codegen.js',
-  'src/compiler/runtime.js', 'src/compiler/otimizador.js', 'src/compiler/compilador.js',
+  'src/compiler/runtime.js', 'src/compiler/otimizador.js', 'src/compiler/otimizador_total.js', 'src/compiler/compilador.js',
   ...listar('src/platform', n => n.endsWith('.js')),
   ...listar('src/ide', n => n.endsWith('.js')).filter(p => !p.endsWith('/main.js')),
   ...listar('src/ide', n => n === 'main.js'),
 ];
+// módulos com nomes internos curtos (A, X, REG...): ficam numa função própria e só o nome dado sai
+const ISOLADOS = { 'src/compiler/otimizador_total.js': 'otimizarTudo' };
 const nomes = new Map();
 let corpo = '';
 for (const m of MODULOS) {
@@ -87,7 +89,8 @@ for (const m of MODULOS) {
   t = t.replace(/^import\s[^;]*;\s*$/gm, '')
     .replace(/^export\s*\{[^}]*\};?\s*$/gm, '')
     .replace(/^export\s+(const|let|function|class|async function)\s/gm, '$1 ');
-  for (const mm of t.matchAll(/^(?:const|let|function|class|async function)\s+([A-Za-z_$][\w$]*)/gm)) {
+  if (ISOLADOS[m]) t = `const ${ISOLADOS[m]} = (function () {\n${t}\nreturn ${ISOLADOS[m]};\n})();`;
+  for (const mm of (ISOLADOS[m] ? t.split('\n')[0] : t).matchAll(/^(?:const|let|function|class|async function)\s+([A-Za-z_$][\w$]*)/gm)) {
     if (nomes.has(mm[1])) throw new Error(`Nome repetido no pacote: "${mm[1]}" em ${m} e ${nomes.get(mm[1])}`);
     nomes.set(mm[1], m);
   }
